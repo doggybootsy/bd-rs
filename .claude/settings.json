@@ -1,0 +1,8 @@
+{
+    "permissions": {
+        "deny": [
+            "Read(./crates/runtime-desktop/src/macos/gateway_helper.rs)",
+            "Write(./crates/runtime-desktop/src/macos/gateway_helper.rs)"
+        ]
+    }
+}

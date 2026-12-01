@@ -1,0 +1,15 @@
+[package]
+name = "ui-build"
+description = "bd_ui's .svelte compiler (used from build.rs): parses Svelte 5 components with Rust scripts and emits Rust against the bd_ui runtime"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "bd_ui_build"
+
+[dependencies]
+css = { path = "../css" }
+syn = { version = "2", features = ["full", "visit-mut", "extra-traits"] }
+quote = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+prettyplease = "0.2"

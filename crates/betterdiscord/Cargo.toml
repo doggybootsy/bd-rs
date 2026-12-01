@@ -1,0 +1,27 @@
+[package]
+name = "betterdiscord"
+description = "Shared BetterDiscord runtime core for Discord Phoenix (platform-agnostic + apple helpers)"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libc.workspace = true
+memchr.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+wasmi.workspace = true
+url.workspace = true
+getrandom.workspace = true
+rustc-demangle.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation-sys.workspace = true
+
+[dev-dependencies]
+wat = "1"

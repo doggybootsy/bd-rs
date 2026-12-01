@@ -1,0 +1,24 @@
+{
+	// bd_ui components: Svelte markup with Rust (editors/vscode), not the Svelte extension's TS
+	"files.associations": {
+		"*.svelte": "bd-svelte"
+	},
+	"[bd-svelte]": {
+		"editor.insertSpaces": false,
+		"editor.tabSize": 4
+	},
+	"[rust]": {
+		"editor.insertSpaces": false,
+		"editor.tabSize": 4
+	},
+	// rust-analyzer's views of .svelte files: not for humans. Their problems show on the
+	// .svelte instead; the Problems panel's "Exclude Files" filter hides the originals.
+	"files.exclude": {
+		"**/.bd-ui": true
+	},
+	"search.exclude": {
+		"**/.bd-ui": true
+	},
+	// errors in .svelte Rust are reported at the .svelte line (bd check maps them)
+	"rust-analyzer.check.overrideCommand": ["cargo", "run", "-q", "-p", "cli", "--bin", "bd", "--", "check", "--workspace", "--all-targets"]
+}

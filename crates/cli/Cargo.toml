@@ -1,0 +1,20 @@
+[package]
+name = "cli"
+description = "BetterDiscord developer CLI (build the app, patch/run Phoenix locally)"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "bd"
+path = "src/main.rs"
+
+[dependencies]
+patcher.workspace = true
+betterdiscord.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+ui-build = { path = "../ui-build" }
+plist.workspace = true
+tracing.workspace = true
+clap = { version = "4", features = ["derive"] }
+memchr.workspace = true

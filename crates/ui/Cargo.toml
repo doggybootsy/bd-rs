@@ -1,0 +1,13 @@
+[package]
+name = "ui"
+description = "bd_ui: BetterDiscord's portable UI runtime (no GPUI; backends render it)"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "bd_ui"
+
+[dependencies]
+css = { path = "../css" }
+# Phoenix and gpui-pre use taffy 0.15; same major for identical layout behaviour
+taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "block_layout", "content_size"] }

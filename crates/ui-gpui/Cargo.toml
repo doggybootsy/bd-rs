@@ -1,0 +1,25 @@
+[package]
+name = "ui-gpui"
+description = "bd_ui standalone backend on gpui-pre (the GPUI line Phoenix vendors)"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "bd_ui_gpui"
+
+[dependencies]
+ui = { path = "../ui" }
+css = { path = "../css" }
+futures = "0.3"
+# Same GPUI line as Phoenix: Discord vendors `gpui-pre`, a weekly snapshot of
+# Zed's main (2208/2233 contain files first in 0.3.13). Pinned exactly; bump on
+# purpose. `font-kit` is required for text (as in Phoenix).
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# the traffic lights' frame (custom title bars)
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSWindow", "NSResponder", "NSButton", "NSControl"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }

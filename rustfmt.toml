@@ -1,0 +1,4 @@
+# Tabs, not spaces (project decision 2026-11-29). Width matches the existing code.
+hard_tabs = true
+max_width = 150
+edition = "2024"

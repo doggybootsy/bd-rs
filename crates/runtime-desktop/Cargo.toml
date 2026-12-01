@@ -1,0 +1,22 @@
+[package]
+name = "runtime-desktop"
+description = "BetterDiscord desktop runtime: the dylib/so/dll injected into Discord Phoenix"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "betterdiscord_desktop"
+crate-type = ["cdylib"]
+
+[dependencies]
+betterdiscord.workspace = true
+ctor.workspace = true
+tracing.workspace = true
+libc.workspace = true
+devtools-protocol.workspace = true
+css = { path = "../css" }
+serde_json.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys.workspace = true

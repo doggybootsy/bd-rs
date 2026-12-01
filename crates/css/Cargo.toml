@@ -1,0 +1,13 @@
+[package]
+name = "css"
+description = "BetterDiscord CSS engine core: parsing, selectors, cascade (platform-agnostic)"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "bd_css"
+
+[dependencies]
+cssparser = "0.38"
+selectors = "0.43"
+precomputed-hash = "0.1"

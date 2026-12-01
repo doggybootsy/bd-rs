@@ -1,0 +1,11 @@
+[package]
+name = "hello"
+description = "Example BetterDiscord plugin"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bd-plugin-sdk = { path = "../sdk" }

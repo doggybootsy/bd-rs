@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+exclude = ["plugins"]
+members = [
+    "crates/betterdiscord",
+    "crates/runtime-desktop",
+    "crates/runtime-mobile",
+    "crates/patcher",
+    "crates/launcher",
+    "crates/cli",
+    "crates/inspector",
+    "crates/devtools-protocol",
+    "crates/css",
+    "crates/ui",
+    "crates/ui-gpui",
+    "crates/ui-build",
+    "crates/ui-build-tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+betterdiscord = { path = "crates/betterdiscord" }
+patcher = { path = "crates/patcher" }
+devtools-protocol = { path = "crates/devtools-protocol" }
+libc = "0.2"
+ctor = "0.4"
+memchr = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+core-foundation-sys = "0.8"
+plist = "1"
+anyhow = "1"
+url = "2"
+getrandom = "0.3"
+wasmi = "2"
+rustc-demangle = "0.1"
+
+[profile.release]
+debug = 1

@@ -1,0 +1,229 @@
+//! GPUI hooks for macOS.
+//!
+//! 1. ObjC level (stable by name): when GPUI registers `GPUIView`, swizzle
+//!    `viewDidMoveToWindow` and attach a native BetterDiscord badge to every
+//!    Phoenix window.
+//! 2. Rust level (located by anchor): find GPUI's Metal frame function via the
+//!    string it logs when no drawable is available, and install a probe that
+//!    counts frames. This exercises the scanner + inline hook path that later
+//!    GPUI element injection will use.
+
+use betterdiscord::apple::image::Image;
+use betterdiscord::apple::objc::{self, Id, Imp, Sel};
+use betterdiscord::{arm64, hook, msg, scan};
+use std::ffi::CString;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub fn init() {
+    objc::on_class_registered("GPUIApplication", super::elements::install_app_hook);
+    objc::on_class_registered("GPUIView", |cls| {
+        let methods = objc::methods(cls);
+        tracing::info!(target: "bd::gpui", n = methods.len(),
+            selectors = ?methods.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
+            "GPUIView registered");
+        let prev = unsafe { objc::swizzle(cls, "viewDidMoveToWindow", view_did_move_to_window as Imp, "v16@0:8") };
+        let _ = ORIG_VIEW_DID_MOVE.set(prev as usize);
+        super::elements::install_picker(cls);
+        let prev = unsafe { objc::swizzle(cls, "displayLayer:", display_layer as Imp, "v24@0:8@16") };
+        let _ = ORIG_DISPLAY_LAYER.set(prev as usize);
+        betterdiscord::status::set("gpui.GPUIView", true, format!("viewDidMoveToWindow swizzled ({} selectors)", methods.len()));
+    });
+
+    if let Some(img) = Image::main() {
+        super::viewtrack::init(&img);
+        // dev builds (inspector on) track elements from the start; otherwise
+        // the first consumer (inspector request, stylesheet) switches it on
+        super::gpuitree::set_active(std::env::var("BD_INSPECTOR").ok().as_deref() == Some("1"));
+        super::gpuitree::init(&img);
+    }
+    if let Err(e) = install_frame_probe() {
+        betterdiscord::status::set("gpui.frame_probe", false, e.clone());
+        tracing::warn!(target: "bd::gpui", "frame probe not installed: {e}");
+    }
+}
+
+// ------------------------------------------------------------------ which view draws
+
+static ORIG_DISPLAY_LAYER: OnceLock<usize> = OnceLock::new();
+
+thread_local! {
+    static DRAWING_VIEW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+extern "C" fn display_layer(this: Id, cmd: Sel, layer: Id) {
+    let prev = DRAWING_VIEW.replace(this as usize);
+    if let Some(&orig) = ORIG_DISPLAY_LAYER.get().filter(|&&o| o != 0) {
+        let f: extern "C" fn(Id, Sel, Id) = unsafe { std::mem::transmute(orig) };
+        f(this, cmd, layer);
+    }
+    DRAWING_VIEW.set(prev);
+}
+
+/// The `GPUIView` whose `displayLayer:` is running on this thread (0 if none).
+pub fn drawing_view() -> usize {
+    DRAWING_VIEW.get()
+}
+
+/// `NSWindow` of a GPUI window, if its draw was seen inside `displayLayer:`.
+pub fn ns_window_for(gpui_window: usize) -> Option<usize> {
+    let view = super::gpuitree::view_of(gpui_window)?;
+    let w = objc::on_main(move || unsafe { msg!(view as Id, "window"; -> Id) as usize });
+    (w != 0).then_some(w)
+}
+
+// ------------------------------------------------------------------ badge
+
+static ORIG_VIEW_DID_MOVE: OnceLock<usize> = OnceLock::new();
+
+extern "C" fn view_did_move_to_window(this: Id, cmd: Sel) {
+    if let Some(&orig) = ORIG_VIEW_DID_MOVE.get() {
+        if orig != 0 {
+            let f: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(orig) };
+            f(this, cmd);
+        }
+    }
+    let _ = std::panic::catch_unwind(|| unsafe { attach_badge(this) });
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct CGRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+unsafe fn nsstring(s: &str) -> Id {
+    let c = CString::new(s).unwrap();
+    unsafe { msg!(objc::class("NSString"), "stringWithUTF8String:", c.as_ptr() => *const i8; -> Id) }
+}
+
+unsafe fn attach_badge(view: Id) {
+    unsafe {
+        let window: Id = msg!(view, "window"; -> Id);
+        if window.is_null() {
+            return;
+        }
+        let content: Id = msg!(window, "contentView"; -> Id);
+        let frame_view: Id = if content.is_null() { std::ptr::null_mut() } else { msg!(content, "superview"; -> Id) };
+        let host = if frame_view.is_null() { content } else { frame_view };
+        if host.is_null() {
+            return;
+        }
+        let ident = nsstring("app.betterdiscord.badge");
+        let subviews: Id = msg!(host, "subviews"; -> Id);
+        let n: usize = msg!(subviews, "count"; -> usize);
+        for i in 0..n {
+            let sv: Id = msg!(subviews, "objectAtIndex:", i => usize; -> Id);
+            let id: Id = msg!(sv, "identifier"; -> Id);
+            if !id.is_null() && msg!(id, "isEqualToString:", ident => Id; -> bool) {
+                return; // already attached
+            }
+        }
+
+        let label: Id = msg!(objc::class("NSTextField"), "labelWithString:", nsstring(" BetterDiscord ") => Id; -> Id);
+        let font: Id = msg!(objc::class("NSFont"), "boldSystemFontOfSize:", 11.0f64 => f64; -> Id);
+        msg!(label, "setFont:", font => Id; -> ());
+        let white: Id = msg!(objc::class("NSColor"), "whiteColor"; -> Id);
+        msg!(label, "setTextColor:", white => Id; -> ());
+        let blurple: Id = msg!(objc::class("NSColor"), "colorWithSRGBRed:green:blue:alpha:",
+            0.227f64 => f64, 0.443f64 => f64, 0.757f64 => f64, 0.95f64 => f64; -> Id);
+        msg!(label, "setDrawsBackground:", true => bool; -> ());
+        msg!(label, "setBackgroundColor:", blurple => Id; -> ());
+        msg!(label, "setIdentifier:", ident => Id; -> ());
+        msg!(label, "sizeToFit"; -> ());
+
+        let lf: CGRect = msg!(label, "frame"; -> CGRect);
+        let hb: CGRect = msg!(host, "bounds"; -> CGRect);
+        let flipped: bool = msg!(host, "isFlipped"; -> bool);
+        let margin = 8.0;
+        let y = if flipped { margin } else { hb.h - lf.h - margin };
+        let f = CGRect { x: hb.w - lf.w - margin * 2.0, y, w: lf.w, h: lf.h };
+        msg!(label, "setFrame:", f => CGRect; -> ());
+        // NSViewMinXMargin | (flipped ? NSViewMaxYMargin : NSViewMinYMargin)
+        let mask: u64 = 1 | if flipped { 32 } else { 8 };
+        msg!(label, "setAutoresizingMask:", mask => u64; -> ());
+        msg!(host, "addSubview:", label => Id; -> ());
+        // first window = final (post re-exec) process; GPUI classes are
+        // registered before Phoenix re-execs, so don't start earlier
+        crate::plugins::start();
+        crate::inspector::start();
+        crate::plugins::emit("window", || format!(r#"{{"id":{}}}"#, window as usize));
+        betterdiscord::status::set("gpui.badge", true, "native badge attached to theme frame");
+        tracing::info!(target: "bd::gpui", window = ?window, host = %objc::class_name(objc::object_getClass(host)),
+            "attached BetterDiscord badge");
+    }
+}
+
+// ------------------------------------------------------------------ frame probe
+
+/// Logged by gpui's MetalRenderer::draw when CAMetalLayer has no drawable.
+const FRAME_ANCHOR: &[u8] = b"failed to retrieve next drawable, drawable size: ";
+
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+
+pub fn frames() -> u64 {
+    FRAMES.load(Ordering::Relaxed)
+}
+
+fn on_frame(_regs: &mut hook::Regs, _user: usize) {
+    let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    super::viewtrack::end_frame();
+    crate::plugins::emit("frame", || format!(r#"{{"n":{n}}}"#));
+    if n.is_power_of_two() || n % 3600 == 0 {
+        tracing::info!(target: "bd::gpui", frames = n, "metal frame probe");
+    }
+}
+
+/// Locate the function(s) that reference `anchor`. Handles:
+/// - direct references (`adrp/add` to the literal)
+/// - old-style `fmt::Arguments` pieces tables (`&[&str]` in `__DATA*`)
+/// - new-style (rustc >= 1.9x) inline fmt templates, where the literal is
+///   preceded by a short header/length prefix and code points just before it
+pub fn functions_referencing(img: &Image, anchor: &[u8]) -> Vec<usize> {
+    const TEMPLATE_SLACK: usize = 16;
+    let text = img.text();
+    let code = unsafe { text.bytes() };
+    let mut strings = Vec::new();
+    for s in img.sections.iter().filter(|s| s.segment == "__TEXT" && s.name != "__text" && s.name != "__stubs") {
+        strings.extend(scan::find_bytes(unsafe { s.bytes() }, s.addr, anchor));
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> =
+        strings.iter().map(|&s| s.saturating_sub(TEMPLATE_SLACK)..s + 1).collect();
+    for s in img.sections.iter().filter(|s| s.segment.starts_with("__DATA")) {
+        for &str_addr in &strings {
+            for p in scan::find_pointers(unsafe { s.bytes() }, s.addr, str_addr) {
+                ranges.push(p..p + 1);
+            }
+        }
+    }
+    let mut funcs: Vec<usize> = ranges
+        .iter()
+        .flat_map(|r| arm64::find_code_refs_in(code, text.addr, r.clone()))
+        .filter_map(|(at, _)| img.function_containing(at))
+        .collect();
+    funcs.sort_unstable();
+    funcs.dedup();
+    tracing::debug!(target: "bd::scan", strings = strings.len(), ranges = ranges.len(), funcs = funcs.len(),
+        anchor = %String::from_utf8_lossy(anchor), "anchor resolved");
+    funcs
+}
+
+fn install_frame_probe() -> Result<(), String> {
+    let img = Image::main().ok_or("no main image")?;
+    tracing::info!(target: "bd::scan", path = %img.path, functions = img.function_starts.len(), "main image");
+    let t = std::time::Instant::now();
+    let funcs = functions_referencing(&img, FRAME_ANCHOR);
+    tracing::info!(target: "bd::scan", ms = t.elapsed().as_millis() as u64,
+        candidates = ?funcs.iter().map(|f| format!("{:#x}", img.unslide(*f))).collect::<Vec<_>>(),
+        "frame anchor candidates (unslid)");
+    let &[target] = funcs.as_slice() else {
+        return Err(format!("expected exactly 1 candidate, found {}", funcs.len()));
+    };
+    unsafe { hook::probe(target, on_frame, 0) }.map_err(|e| e.to_string())?;
+    betterdiscord::status::set("gpui.frame_probe", true, format!("MetalRenderer::draw @ {:#x} (unslid)", img.unslide(target)));
+    tracing::info!(target: "bd::gpui", at = format!("{:#x}", img.unslide(target)), "frame probe installed");
+    Ok(())
+}

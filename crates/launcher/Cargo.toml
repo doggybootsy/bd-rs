@@ -1,0 +1,16 @@
+[package]
+name = "launcher"
+description = "BetterDiscord.app executable: patches the installed Phoenix (cached) and launches it"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "BetterDiscord"
+path = "src/main.rs"
+
+[dependencies]
+patcher.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+betterdiscord.workspace = true

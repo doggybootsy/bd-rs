@@ -1,0 +1,155 @@
+{
+	"$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+	"name": "Svelte (Rust)",
+	"scopeName": "source.bd-svelte",
+	"patterns": [
+		{ "include": "#comment" },
+		{ "include": "#script" },
+		{ "include": "#style" },
+		{ "include": "#block" },
+		{ "include": "#expression" },
+		{ "include": "#tag-close" },
+		{ "include": "#tag-open" }
+	],
+	"repository": {
+		"comment": {
+			"begin": "<!--",
+			"end": "-->",
+			"name": "comment.block.html"
+		},
+		"script": {
+			"begin": "(<)(script)\\b([^>]*)(>)",
+			"beginCaptures": {
+				"1": { "name": "punctuation.definition.tag.begin.html" },
+				"2": { "name": "entity.name.tag.script.html" },
+				"3": { "patterns": [{ "include": "#attributes" }] },
+				"4": { "name": "punctuation.definition.tag.end.html" }
+			},
+			"end": "(</)(script)\\s*(>)",
+			"endCaptures": {
+				"1": { "name": "punctuation.definition.tag.begin.html" },
+				"2": { "name": "entity.name.tag.script.html" },
+				"3": { "name": "punctuation.definition.tag.end.html" }
+			},
+			"contentName": "meta.embedded.block.rust",
+			"patterns": [{ "include": "#rune" }, { "include": "source.rust" }]
+		},
+		"style": {
+			"begin": "(<)(style)\\b([^>]*)(>)",
+			"beginCaptures": {
+				"1": { "name": "punctuation.definition.tag.begin.html" },
+				"2": { "name": "entity.name.tag.style.html" },
+				"3": { "patterns": [{ "include": "#attributes" }] },
+				"4": { "name": "punctuation.definition.tag.end.html" }
+			},
+			"end": "(</)(style)\\s*(>)",
+			"endCaptures": {
+				"1": { "name": "punctuation.definition.tag.begin.html" },
+				"2": { "name": "entity.name.tag.style.html" },
+				"3": { "name": "punctuation.definition.tag.end.html" }
+			},
+			"contentName": "meta.embedded.block.css",
+			"patterns": [
+				{ "match": ":global(?=\\()", "name": "keyword.control.svelte" },
+				{ "include": "source.css" }
+			]
+		},
+		"rune": {
+			"match": "(\\$)(state|derived|effect|props|bindable)(?:(\\.)(raw|by|pre))?\\b",
+			"captures": {
+				"1": { "name": "keyword.operator.rune.svelte" },
+				"2": { "name": "keyword.control.rune.svelte" },
+				"3": { "name": "punctuation.accessor.svelte" },
+				"4": { "name": "keyword.control.rune.svelte" }
+			}
+		},
+		"block": {
+			"comment": "{#if …}, {:else if …}, {/each}, {@const …}, {@render …}",
+			"begin": "(\\{)\\s*([#:/@])(if|else\\s+if|else|each|await|then|catch|key|snippet|const|render|debug)\\b",
+			"beginCaptures": {
+				"1": { "name": "punctuation.section.embedded.begin.svelte" },
+				"2": { "name": "keyword.control.svelte" },
+				"3": { "name": "keyword.control.svelte" }
+			},
+			"end": "\\}",
+			"endCaptures": { "0": { "name": "punctuation.section.embedded.end.svelte" } },
+			"contentName": "meta.embedded.expression.rust",
+			"patterns": [
+				{ "match": "\\b(as|then)\\b", "name": "keyword.control.svelte" },
+				{ "include": "#braces" },
+				{ "include": "#rune" },
+				{ "include": "source.rust" }
+			]
+		},
+		"expression": {
+			"begin": "\\{",
+			"beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.svelte" } },
+			"end": "\\}",
+			"endCaptures": { "0": { "name": "punctuation.section.embedded.end.svelte" } },
+			"contentName": "meta.embedded.expression.rust",
+			"patterns": [
+				{ "match": "\\G\\s*\\.\\.\\.", "name": "keyword.operator.spread.svelte" },
+				{ "include": "#braces" },
+				{ "include": "#rune" },
+				{ "include": "source.rust" }
+			]
+		},
+		"braces": {
+			"comment": "nested { } inside Rust, so the expression ends at the right brace",
+			"begin": "\\{",
+			"end": "\\}",
+			"beginCaptures": { "0": { "name": "punctuation.brackets.curly.rust" } },
+			"endCaptures": { "0": { "name": "punctuation.brackets.curly.rust" } },
+			"patterns": [{ "include": "#braces" }, { "include": "#rune" }, { "include": "source.rust" }]
+		},
+		"tag-open": {
+			"begin": "(<)(?:([A-Z][\\w.:]*)|([a-z][\\w:-]*))",
+			"beginCaptures": {
+				"1": { "name": "punctuation.definition.tag.begin.html" },
+				"2": { "name": "support.class.component.svelte" },
+				"3": { "name": "entity.name.tag.html" }
+			},
+			"end": "(/?>)",
+			"endCaptures": { "1": { "name": "punctuation.definition.tag.end.html" } },
+			"name": "meta.tag.start.svelte",
+			"patterns": [{ "include": "#attributes" }]
+		},
+		"tag-close": {
+			"match": "(</)(?:([A-Z][\\w.:]*)|([a-z][\\w:-]*))\\s*(>)",
+			"captures": {
+				"1": { "name": "punctuation.definition.tag.begin.html" },
+				"2": { "name": "support.class.component.svelte" },
+				"3": { "name": "entity.name.tag.html" },
+				"4": { "name": "punctuation.definition.tag.end.html" }
+			}
+		},
+		"attributes": {
+			"patterns": [
+				{ "include": "#expression" },
+				{
+					"match": "\\b(bind|class|style|use|transition|animate|in|out)(:)([\\w-]+)",
+					"captures": {
+						"1": { "name": "keyword.control.directive.svelte" },
+						"2": { "name": "punctuation.definition.keyword.svelte" },
+						"3": { "name": "entity.other.attribute-name.svelte" }
+					}
+				},
+				{ "match": "\\bon[a-z]+\\b", "name": "entity.name.function.event.svelte" },
+				{ "match": "[\\w-]+", "name": "entity.other.attribute-name.html" },
+				{ "match": "=", "name": "punctuation.separator.key-value.html" },
+				{
+					"begin": "\"",
+					"end": "\"",
+					"name": "string.quoted.double.html",
+					"patterns": [{ "include": "#expression" }]
+				},
+				{
+					"begin": "'",
+					"end": "'",
+					"name": "string.quoted.single.html",
+					"patterns": [{ "include": "#expression" }]
+				}
+			]
+		}
+	}
+}

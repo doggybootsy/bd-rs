@@ -1,0 +1,13 @@
+[package]
+name = "ui-build-tests"
+description = "End-to-end tests for bd_ui_build: real .svelte files compiled by build.rs, driven headless through bd_ui"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+ui = { path = "../ui" }
+css = { path = "../css" }
+
+[build-dependencies]
+ui-build = { path = "../ui-build" }

@@ -1,0 +1,5 @@
+[package]
+name = "bd-plugin-sdk"
+description = "Guest SDK for BetterDiscord WASM plugins (ABI v1)"
+version.workspace = true
+edition.workspace = true

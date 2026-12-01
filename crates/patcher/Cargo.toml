@@ -1,0 +1,13 @@
+[package]
+name = "patcher"
+description = "Builds a BetterDiscord-flavoured copy of a Phoenix install (clone, inject, rebrand, re-sign)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+plist.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+libc.workspace = true

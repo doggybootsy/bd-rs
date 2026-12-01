@@ -1,0 +1,55 @@
+{
+	"name": "bd-svelte",
+	"displayName": "BetterDiscord Svelte (Rust)",
+	"description": "bd_ui .svelte files: Svelte 5 markup with Rust scripts. Highlighting, plus completion/hover/definition/diagnostics through rust-analyzer",
+	"version": "0.2.0",
+	"publisher": "betterdiscord",
+	"license": "Apache-2.0",
+	"engines": {
+		"vscode": "^1.80.0"
+	},
+	"categories": [
+		"Programming Languages"
+	],
+	"contributes": {
+		"languages": [
+			{
+				"id": "bd-svelte",
+				"aliases": [
+					"Svelte (Rust)",
+					"bd-svelte"
+				],
+				"configuration": "./language-configuration.json"
+			}
+		],
+		"grammars": [
+			{
+				"language": "bd-svelte",
+				"scopeName": "source.bd-svelte",
+				"path": "./syntaxes/bd-svelte.tmLanguage.json",
+				"embeddedLanguages": {
+					"meta.embedded.block.rust": "rust",
+					"meta.embedded.expression.rust": "rust",
+					"meta.embedded.block.css": "css"
+				}
+			}
+		],
+		"configuration": {
+			"title": "BetterDiscord Svelte",
+			"properties": {
+				"bdSvelte.bd": {
+					"type": "string",
+					"default": "",
+					"description": "Path to the `bd` CLI (default: <workspace>/target/debug/bd). It writes the rust-analyzer view of each .svelte file."
+				}
+			}
+		}
+	},
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:bd-svelte"
+	],
+	"extensionDependencies": [
+		"rust-lang.rust-analyzer"
+	]
+}

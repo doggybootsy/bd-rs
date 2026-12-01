@@ -1,0 +1,10 @@
+[package]
+name = "devtools-protocol"
+description = "Wire protocol between the BetterDiscord runtime and the inspector"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+css = { path = "../css" }
+serde.workspace = true
+serde_json.workspace = true

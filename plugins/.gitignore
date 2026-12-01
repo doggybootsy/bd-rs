@@ -1,0 +1,14 @@
+dist/
+node_modules
+.env
+.idea/
+.DS_Store
+/target
+
+# local dev state (keychain shim, etc). never commit.
+/.dev/
+
+# rust-analyzer views of .svelte files (bd_ui_build / bd ide-gen)
+.bd-ui/
+
+phoenix-builds/

@@ -1,0 +1,16 @@
+# BetterDiscord WASM plugins (separate workspace: these only build for wasm32).
+#   cargo build --release            (target set in .cargo/config.toml)
+#   or: ./target/debug/bd plugins    (from repo root: build + install)
+[workspace]
+resolver = "3"
+members = ["sdk", "hello"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
