@@ -4,7 +4,7 @@
 		placeholder: Option<String>,
 		mono: bool,
 	}
-	
+
 	let Props { value = $bindable(String::new()), placeholder, mono = false, ..rest } = $props();
 </script>
 

@@ -33,7 +33,9 @@ pub fn format_svelte(text: &str, rustfmt: &dyn Fn(&str) -> Option<String>) -> St
 		let body = &rest[open_end..body_end];
 		out.push_str(open);
 		let formatted = if tag == "<script" && open.contains("lang=\"rust\"") {
-			let module = open.split_whitespace().any(|a| a == "module" || a == "module>" || a.starts_with("module="));
+			let module = open
+				.split_whitespace()
+				.any(|a| a == "module" || a == "module>" || a.starts_with("module="));
 			format_script(body, module, rustfmt).unwrap_or_else(|| retab(body, unit))
 		} else {
 			retab(body, unit)
@@ -147,7 +149,9 @@ fn find_props_statement(code: &str) -> Option<(usize, usize)> {
 /// `let Props {a,b = 1,  ..rest} = $props();` on one line with even spacing.
 fn tidy_props(stmt: &str) -> String {
 	let Some(open) = stmt.find('{') else { return stmt.to_string() };
-	let Some(close) = crate::parse::match_brace(stmt, open) else { return stmt.to_string() };
+	let Some(close) = crate::parse::match_brace(stmt, open) else {
+		return stmt.to_string();
+	};
 	let fields: Vec<String> = crate::parse::split_top(&stmt[open + 1..close], ',')
 		.into_iter()
 		.map(|(_, f)| f.split_whitespace().collect::<Vec<_>>().join(" ").replace(" = ", "=").replace('=', " = "))
@@ -182,7 +186,10 @@ mod tests {
 	fn markup_and_style_become_tabs() {
 		let src = "<div>\n  <text>hi</text>\n  {#if a}\n    <div />\n  {/if}\n</div>\n\n<style>\n  .a {\n    color: red;\n  }\n</style>\n";
 		let out = format_svelte(src, &fake_rustfmt);
-		assert_eq!(out, "<div>\n\t<text>hi</text>\n\t{#if a}\n\t\t<div />\n\t{/if}\n</div>\n\n<style>\n\t.a {\n\t\tcolor: red;\n\t}\n</style>\n");
+		assert_eq!(
+			out,
+			"<div>\n\t<text>hi</text>\n\t{#if a}\n\t\t<div />\n\t{/if}\n</div>\n\n<style>\n\t.a {\n\t\tcolor: red;\n\t}\n</style>\n"
+		);
 	}
 
 	#[test]
@@ -200,7 +207,10 @@ mod tests {
 	#[test]
 	fn module_script_has_no_leading_blank_line() {
 		let src = "<script lang=\"rust\" module>\n\n  use x::Y;\n</script>\n";
-		assert_eq!(format_svelte(src, &fake_rustfmt), "<script lang=\"rust\" module>\n\tuse x::Y;\n</script>\n");
+		assert_eq!(
+			format_svelte(src, &fake_rustfmt),
+			"<script lang=\"rust\" module>\n\tuse x::Y;\n</script>\n"
+		);
 	}
 
 	#[test]

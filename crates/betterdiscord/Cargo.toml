@@ -25,3 +25,6 @@ core-foundation-sys.workspace = true
 
 [dev-dependencies]
 wat = "1"
+
+[features]
+macos-disable-keychain = []

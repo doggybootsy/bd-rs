@@ -3,7 +3,7 @@
 		icon: String,
 		active: bool,
 	}
-	
+
 	let Props { icon, active = false, ..rest } = $props();
 </script>
 

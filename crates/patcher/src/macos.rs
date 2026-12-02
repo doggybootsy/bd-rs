@@ -15,277 +15,300 @@ pub const DYLIB_NAME: &str = "libbetterdiscord_desktop.dylib";
 /// Entitlements we cannot keep on an ad-hoc signature (they need a
 /// provisioning profile / Discord's team id). Prefix match.
 const DROP_ENTITLEMENTS: &[&str] = &[
-    "com.apple.application-identifier",
-    "application-identifier",
-    "com.apple.developer.",
-    "keychain-access-groups",
-    "com.apple.security.application-groups",
+	"com.apple.application-identifier",
+	"application-identifier",
+	"com.apple.developer.",
+	"keychain-access-groups",
+	"com.apple.security.application-groups",
 ];
 
 #[derive(Debug, Clone)]
 pub struct PatchOptions {
-    /// Stock `Discord Phoenix.app`
-    pub source_app: PathBuf,
-    /// Directory holding `<build>/BetterDiscord.app` clones
-    pub out_root: PathBuf,
-    /// Built runtime dylib
-    pub dylib: PathBuf,
-    /// Directory with compiled `Assets.car` + `<icon_name>.icns`
-    pub icon_dir: Option<PathBuf>,
-    pub icon_name: String,
-    pub bundle_id: String,
-    pub display_name: String,
-    /// Added to Info.plist `LSEnvironment`
-    pub env: BTreeMap<String, String>,
-    /// Add `get-task-allow` so lldb can attach (dev builds)
-    pub debuggable: bool,
+	/// Stock `Discord Phoenix.app`
+	pub source_app: PathBuf,
+	/// Directory holding `<build>/BetterDiscord.app` clones
+	pub out_root: PathBuf,
+	/// Built runtime dylib
+	pub dylib: PathBuf,
+	/// Directory with compiled `Assets.car` + `<icon_name>.icns`
+	pub icon_dir: Option<PathBuf>,
+	pub icon_name: String,
+	pub bundle_id: String,
+	pub display_name: String,
+	/// Added to Info.plist `LSEnvironment`
+	pub env: BTreeMap<String, String>,
+	/// Add `get-task-allow` so lldb can attach (dev builds)
+	pub debuggable: bool,
 }
 
 #[derive(Serialize, PartialEq)]
 struct Stamp {
-    patcher: u32,
-    source: String,
-    build: String,
-    dylib_hash: String,
-    icon_hash: String,
-    bundle_id: String,
-    env: BTreeMap<String, String>,
-    debuggable: bool,
+	patcher: u32,
+	source: String,
+	build: String,
+	dylib_hash: String,
+	icon_hash: String,
+	bundle_id: String,
+	env: BTreeMap<String, String>,
+	debuggable: bool,
 }
 
 fn hash_file(p: &Path) -> Result<String> {
-    let bytes = std::fs::read(p).with_context(|| format!("read {p:?}"))?;
-    let mut h = DefaultHasher::new();
-    h.write(&bytes);
-    Ok(format!("{:016x}", h.finish()))
+	let bytes = std::fs::read(p).with_context(|| format!("read {p:?}"))?;
+	let mut h = DefaultHasher::new();
+	h.write(&bytes);
+	Ok(format!("{:016x}", h.finish()))
 }
 
 pub fn read_plist(p: &Path) -> Result<Dictionary> {
-    Value::from_file(p)
-        .with_context(|| format!("read plist {p:?}"))?
-        .into_dictionary()
-        .context("Info.plist is not a dict")
+	Value::from_file(p)
+		.with_context(|| format!("read plist {p:?}"))?
+		.into_dictionary()
+		.context("Info.plist is not a dict")
 }
 
 /// `CFBundleVersion` of a Phoenix bundle (e.g. "2233").
 pub fn bundle_build(app: &Path) -> Result<String> {
-    let d = read_plist(&app.join("Contents/Info.plist"))?;
-    d.get("CFBundleVersion").and_then(Value::as_string).map(str::to_owned).context("no CFBundleVersion")
+	let d = read_plist(&app.join("Contents/Info.plist"))?;
+	d.get("CFBundleVersion")
+		.and_then(Value::as_string)
+		.map(str::to_owned)
+		.context("no CFBundleVersion")
 }
 
 pub fn bundle_id(app: &Path) -> Option<String> {
-    let d = read_plist(&app.join("Contents/Info.plist")).ok()?;
-    d.get("CFBundleIdentifier").and_then(Value::as_string).map(str::to_owned)
+	let d = read_plist(&app.join("Contents/Info.plist")).ok()?;
+	d.get("CFBundleIdentifier").and_then(Value::as_string).map(str::to_owned)
 }
 
 /// Patch (or reuse a cached patch of) `opts.source_app`. Returns the app path.
 pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
-    let build = bundle_build(&opts.source_app)?;
-    let stamp = Stamp {
-        patcher: crate::PATCHER_VERSION,
-        source: opts.source_app.display().to_string(),
-        build: build.clone(),
-        dylib_hash: hash_file(&opts.dylib)?,
-        icon_hash: match &opts.icon_dir {
-            Some(d) => hash_file(&d.join("Assets.car"))?,
-            None => String::new(),
-        },
-        bundle_id: opts.bundle_id.clone(),
-        env: opts.env.clone(),
-        debuggable: opts.debuggable,
-    };
-    let stamp_json = serde_json::to_string_pretty(&stamp)?;
-    let dest = opts.out_root.join(&build).join(format!("{}.app", opts.display_name));
-    let stamp_path = dest.join("Contents/Resources/bd-stamp.json");
-    if std::fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp_json.as_str()) {
-        tracing::info!(target: "patcher", path = %dest.display(), "patched copy is up to date");
-        return Ok(dest);
-    }
+	let build = bundle_build(&opts.source_app)?;
+	let stamp = Stamp {
+		patcher: crate::PATCHER_VERSION,
+		source: opts.source_app.display().to_string(),
+		build: build.clone(),
+		dylib_hash: hash_file(&opts.dylib)?,
+		icon_hash: match &opts.icon_dir {
+			Some(d) => hash_file(&d.join("Assets.car"))?,
+			None => String::new(),
+		},
+		bundle_id: opts.bundle_id.clone(),
+		env: opts.env.clone(),
+		debuggable: opts.debuggable,
+	};
+	let stamp_json = serde_json::to_string_pretty(&stamp)?;
+	let dest = opts.out_root.join(&build).join(format!("{}.app", opts.display_name));
+	let stamp_path = dest.join("Contents/Resources/bd-stamp.json");
+	if std::fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp_json.as_str()) {
+		tracing::info!(target: "patcher", path = %dest.display(), "patched copy is up to date");
+		return Ok(dest);
+	}
 
-    tracing::info!(target: "patcher", from = %opts.source_app.display(), to = %dest.display(), build, "patching");
-    // replacing the bundle under a running instance crashes it
-    let running = pids_running_from(&dest);
-    if !running.is_empty() {
-        anyhow::bail!("{} is in use by pid(s) {running:?}; quit that instance before re-patching", dest.display());
-    }
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).with_context(|| format!("remove stale {dest:?}"))?;
-    }
-    std::fs::create_dir_all(dest.parent().unwrap())?;
-    clone_tree(&opts.source_app, &dest)?;
-    run(Command::new("xattr").arg("-cr").arg(&dest))?;
+	tracing::info!(target: "patcher", from = %opts.source_app.display(), to = %dest.display(), build, "patching");
+	// replacing the bundle under a running instance crashes it
+	let running = pids_running_from(&dest);
+	if !running.is_empty() {
+		anyhow::bail!(
+			"{} is in use by pid(s) {running:?}; quit that instance before re-patching",
+			dest.display()
+		);
+	}
+	if dest.exists() {
+		std::fs::remove_dir_all(&dest).with_context(|| format!("remove stale {dest:?}"))?;
+	}
+	std::fs::create_dir_all(dest.parent().unwrap())?;
+	clone_tree(&opts.source_app, &dest)?;
+	run(Command::new("xattr").arg("-cr").arg(&dest))?;
 
-    let contents = dest.join("Contents");
-    let _ = std::fs::remove_file(contents.join("embedded.provisionprofile"));
+	let contents = dest.join("Contents");
+	let _ = std::fs::remove_file(contents.join("embedded.provisionprofile"));
 
-    // 1. runtime dylib
-    let fw = contents.join("Frameworks");
-    std::fs::copy(&opts.dylib, fw.join(DYLIB_NAME)).context("copy dylib")?;
+	// 1. runtime dylib
+	let fw = contents.join("Frameworks");
+	std::fs::copy(&opts.dylib, fw.join(DYLIB_NAME)).context("copy dylib")?;
 
-    // 2. LC_LOAD_DYLIB
-    let info_path = contents.join("Info.plist");
-    let mut info = read_plist(&info_path)?;
-    let exe = info.get("CFBundleExecutable").and_then(Value::as_string).context("no CFBundleExecutable")?.to_owned();
-    let exe_path = contents.join("MacOS").join(&exe);
-    // break the clone's block sharing for the exe before editing (CoW does this anyway)
-    crate::macho::insert_load_dylib(&exe_path, &format!("@executable_path/../Frameworks/{DYLIB_NAME}"))?;
+	// 2. LC_LOAD_DYLIB
+	let info_path = contents.join("Info.plist");
+	let mut info = read_plist(&info_path)?;
+	let exe = info
+		.get("CFBundleExecutable")
+		.and_then(Value::as_string)
+		.context("no CFBundleExecutable")?
+		.to_owned();
+	let exe_path = contents.join("MacOS").join(&exe);
+	// break the clone's block sharing for the exe before editing (CoW does this anyway)
+	crate::macho::insert_load_dylib(&exe_path, &format!("@executable_path/../Frameworks/{DYLIB_NAME}"))?;
 
-    // 3. branding + isolation
-    info.insert("CFBundleIdentifier".into(), opts.bundle_id.clone().into());
-    info.insert("CFBundleName".into(), opts.display_name.clone().into());
-    info.insert("CFBundleDisplayName".into(), opts.display_name.clone().into());
-    info.insert("BDPhoenixBuild".into(), build.clone().into());
-    for k in ["CFBundleURLTypes", "NSServices"] {
-        info.remove(k); // don't steal discord:// or "Send to Discord" from stock Phoenix
-    }
-    if let Some(icon_dir) = &opts.icon_dir {
-        let res = contents.join("Resources");
-        std::fs::copy(icon_dir.join("Assets.car"), res.join("Assets.car")).context("copy Assets.car")?;
-        let icns = format!("{}.icns", opts.icon_name);
-        std::fs::copy(icon_dir.join(&icns), res.join(&icns)).context("copy icns")?;
-        let _ = std::fs::remove_file(res.join("Discord.icns"));
-        info.insert("CFBundleIconFile".into(), opts.icon_name.clone().into());
-        info.insert("CFBundleIconName".into(), opts.icon_name.clone().into());
-    }
-    let mut env = info.get("LSEnvironment").and_then(Value::as_dictionary).cloned().unwrap_or_default();
-    for (k, v) in &opts.env {
-        env.insert(k.clone(), v.clone().into());
-    }
-    info.insert("LSEnvironment".into(), Value::Dictionary(env));
-    Value::Dictionary(info).to_file_xml(&info_path)?;
+	// 3. branding + isolation
+	info.insert("CFBundleIdentifier".into(), opts.bundle_id.clone().into());
+	info.insert("CFBundleName".into(), opts.display_name.clone().into());
+	info.insert("CFBundleDisplayName".into(), opts.display_name.clone().into());
+	info.insert("BDPhoenixBuild".into(), build.clone().into());
+	for k in ["CFBundleURLTypes", "NSServices"] {
+		info.remove(k); // don't steal discord:// or "Send to Discord" from stock Phoenix
+	}
+	if let Some(icon_dir) = &opts.icon_dir {
+		let res = contents.join("Resources");
+		std::fs::copy(icon_dir.join("Assets.car"), res.join("Assets.car")).context("copy Assets.car")?;
+		let icns = format!("{}.icns", opts.icon_name);
+		std::fs::copy(icon_dir.join(&icns), res.join(&icns)).context("copy icns")?;
+		let _ = std::fs::remove_file(res.join("Discord.icns"));
+		info.insert("CFBundleIconFile".into(), opts.icon_name.clone().into());
+		info.insert("CFBundleIconName".into(), opts.icon_name.clone().into());
+	}
+	let mut env = info.get("LSEnvironment").and_then(Value::as_dictionary).cloned().unwrap_or_default();
+	for (k, v) in &opts.env {
+		env.insert(k.clone(), v.clone().into());
+	}
+	info.insert("LSEnvironment".into(), Value::Dictionary(env));
+	Value::Dictionary(info).to_file_xml(&info_path)?;
 
-    // 4. re-sign inside-out
-    sign_bundle_tree(&dest, opts.debuggable)?;
+	// 4. re-sign inside-out
+	sign_bundle_tree(&dest, opts.debuggable)?;
 
-    std::fs::write(&stamp_path, stamp_json)?;
-    // stamp lives inside the sealed bundle: re-sign the outer bundle once more
-    sign_one(&dest, Some(&sanitized_entitlements(&dest, opts.debuggable)?))?;
-    run(Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister").arg("-f").arg(&dest)).ok();
-    tracing::info!(target: "patcher", path = %dest.display(), "patched");
-    Ok(dest)
+	std::fs::write(&stamp_path, stamp_json)?;
+	// stamp lives inside the sealed bundle: re-sign the outer bundle once more
+	sign_one(&dest, Some(&sanitized_entitlements(&dest, opts.debuggable)?))?;
+	run(
+		Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+			.arg("-f")
+			.arg(&dest),
+	)
+	.ok();
+	tracing::info!(target: "patcher", path = %dest.display(), "patched");
+	Ok(dest)
 }
 
 fn clone_tree(src: &Path, dst: &Path) -> Result<()> {
-    let s = CString::new(src.as_os_str().as_bytes())?;
-    let d = CString::new(dst.as_os_str().as_bytes())?;
-    if unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0x0001 /* CLONE_NOFOLLOW */) } == 0 {
-        return Ok(());
-    }
-    tracing::warn!(target: "patcher", "clonefile failed ({}), falling back to cp", std::io::Error::last_os_error());
-    run(Command::new("cp").arg("-R").arg(src).arg(dst))
+	let s = CString::new(src.as_os_str().as_bytes())?;
+	let d = CString::new(dst.as_os_str().as_bytes())?;
+	if unsafe {
+		libc::clonefile(s.as_ptr(), d.as_ptr(), 0x0001 /* CLONE_NOFOLLOW */)
+	} == 0
+	{
+		return Ok(());
+	}
+	tracing::warn!(target: "patcher", "clonefile failed ({}), falling back to cp", std::io::Error::last_os_error());
+	run(Command::new("cp").arg("-R").arg(src).arg(dst))
 }
 
 fn run(cmd: &mut Command) -> Result<()> {
-    let out = cmd.output().with_context(|| format!("spawn {cmd:?}"))?;
-    if !out.status.success() {
-        bail!("{cmd:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(())
+	let out = cmd.output().with_context(|| format!("spawn {cmd:?}"))?;
+	if !out.status.success() {
+		bail!("{cmd:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+	}
+	Ok(())
 }
 
 fn is_macho(p: &Path) -> bool {
-    use std::io::Read;
-    let mut m = [0u8; 4];
-    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut m)).is_ok()
-        && matches!(u32::from_le_bytes(m), 0xfeed_facf | 0xbeba_feca | 0xcafe_babe)
+	use std::io::Read;
+	let mut m = [0u8; 4];
+	std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut m)).is_ok() && matches!(u32::from_le_bytes(m), 0xfeed_facf | 0xbeba_feca | 0xcafe_babe)
 }
 
 /// Original entitlements of `code` minus team-bound ones.
 fn sanitized_entitlements(code: &Path, debuggable: bool) -> Result<Dictionary> {
-    let out = Command::new("codesign").args(["-d", "--entitlements", "-", "--xml"]).arg(code).output()?;
-    let mut d = if out.stdout.is_empty() {
-        Dictionary::new()
-    } else {
-        Value::from_reader_xml(&out.stdout[..]).ok().and_then(Value::into_dictionary).unwrap_or_default()
-    };
-    let drop: Vec<String> =
-        d.keys().filter(|k| DROP_ENTITLEMENTS.iter().any(|p| k.starts_with(p))).cloned().collect();
-    for k in drop {
-        d.remove(&k);
-    }
-    if debuggable {
-        d.insert("com.apple.security.get-task-allow".into(), true.into());
-    }
-    Ok(d)
+	let out = Command::new("codesign").args(["-d", "--entitlements", "-", "--xml"]).arg(code).output()?;
+	let mut d = if out.stdout.is_empty() {
+		Dictionary::new()
+	} else {
+		Value::from_reader_xml(&out.stdout[..])
+			.ok()
+			.and_then(Value::into_dictionary)
+			.unwrap_or_default()
+	};
+	let drop: Vec<String> = d.keys().filter(|k| DROP_ENTITLEMENTS.iter().any(|p| k.starts_with(p))).cloned().collect();
+	for k in drop {
+		d.remove(&k);
+	}
+	if debuggable {
+		d.insert("com.apple.security.get-task-allow".into(), true.into());
+	}
+	Ok(d)
 }
 
 fn sign_one(path: &Path, ents: Option<&Dictionary>) -> Result<()> {
-    let mut cmd = Command::new("codesign");
-    cmd.args(["--force", "--sign", "-", "--timestamp=none", "--generate-entitlement-der"]);
-    let tmp;
-    if let Some(e) = ents.filter(|e| !e.is_empty()) {
-        tmp = std::env::temp_dir().join(format!("bd-ents-{}-{}.plist", std::process::id(), fastrand_id()));
-        Value::Dictionary(e.clone()).to_file_xml(&tmp)?;
-        cmd.arg("--entitlements").arg(&tmp);
-        let r = run(cmd.arg(path));
-        let _ = std::fs::remove_file(&tmp);
-        return r;
-    }
-    run(cmd.arg(path))
+	let mut cmd = Command::new("codesign");
+	cmd.args(["--force", "--sign", "-", "--timestamp=none", "--generate-entitlement-der"]);
+	let tmp;
+	if let Some(e) = ents.filter(|e| !e.is_empty()) {
+		tmp = std::env::temp_dir().join(format!("bd-ents-{}-{}.plist", std::process::id(), fastrand_id()));
+		Value::Dictionary(e.clone()).to_file_xml(&tmp)?;
+		cmd.arg("--entitlements").arg(&tmp);
+		let r = run(cmd.arg(path));
+		let _ = std::fs::remove_file(&tmp);
+		return r;
+	}
+	run(cmd.arg(path))
 }
 
 fn fastrand_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    N.fetch_add(1, Ordering::Relaxed)
+	use std::sync::atomic::{AtomicU64, Ordering};
+	static N: AtomicU64 = AtomicU64::new(0);
+	N.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Sign every nested Mach-O / bundle deepest-first, then the app itself.
 fn sign_bundle_tree(app: &Path, debuggable: bool) -> Result<()> {
-    let mut bundles = Vec::new();
-    let mut loose = Vec::new();
-    walk(app, &mut |p| {
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if p != app && p.is_dir() && matches!(ext, "app" | "framework" | "appex" | "xpc") {
-            bundles.push(p.to_path_buf());
-        } else if p.is_file() && !p.is_symlink() && is_macho(p) {
-            loose.push(p.to_path_buf());
-        }
-    })?;
-    // loose binaries that are not the main executable of a bundle
-    let is_bundle_main = |p: &Path| {
-        p.parent().and_then(Path::file_name).is_some_and(|n| n == "MacOS")
-            || bundles.iter().any(|b| b.extension().is_some_and(|e| e == "framework") && p.parent() == Some(b))
-    };
-    for f in loose.iter().filter(|f| !is_bundle_main(f)) {
-        let ents = sanitized_entitlements(f, false)?;
-        sign_one(f, Some(&ents))?;
-    }
-    bundles.sort_by_key(|b| std::cmp::Reverse(b.components().count()));
-    for b in &bundles {
-        let ents = sanitized_entitlements(b, false)?;
-        sign_one(b, Some(&ents))?;
-    }
-    let ents = sanitized_entitlements(app, debuggable)?;
-    sign_one(app, Some(&ents))
+	let mut bundles = Vec::new();
+	let mut loose = Vec::new();
+	walk(app, &mut |p| {
+		let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+		if p != app && p.is_dir() && matches!(ext, "app" | "framework" | "appex" | "xpc") {
+			bundles.push(p.to_path_buf());
+		} else if p.is_file() && !p.is_symlink() && is_macho(p) {
+			loose.push(p.to_path_buf());
+		}
+	})?;
+	// loose binaries that are not the main executable of a bundle
+	let is_bundle_main = |p: &Path| {
+		p.parent().and_then(Path::file_name).is_some_and(|n| n == "MacOS")
+			|| bundles
+				.iter()
+				.any(|b| b.extension().is_some_and(|e| e == "framework") && p.parent() == Some(b))
+	};
+	for f in loose.iter().filter(|f| !is_bundle_main(f)) {
+		let ents = sanitized_entitlements(f, false)?;
+		sign_one(f, Some(&ents))?;
+	}
+	bundles.sort_by_key(|b| std::cmp::Reverse(b.components().count()));
+	for b in &bundles {
+		let ents = sanitized_entitlements(b, false)?;
+		sign_one(b, Some(&ents))?;
+	}
+	let ents = sanitized_entitlements(app, debuggable)?;
+	sign_one(app, Some(&ents))
 }
 
 fn walk(p: &Path, f: &mut dyn FnMut(&Path)) -> Result<()> {
-    f(p);
-    if p.is_dir() && !p.is_symlink() {
-        for e in std::fs::read_dir(p)? {
-            let e = e?;
-            if e.file_name() == "_CodeSignature" {
-                continue;
-            }
-            walk(&e.path(), f)?;
-        }
-    }
-    Ok(())
+	f(p);
+	if p.is_dir() && !p.is_symlink() {
+		for e in std::fs::read_dir(p)? {
+			let e = e?;
+			if e.file_name() == "_CodeSignature" {
+				continue;
+			}
+			walk(&e.path(), f)?;
+		}
+	}
+	Ok(())
 }
 
 /// Processes whose executable lives inside `bundle` (via `ps`, which works
 /// where `proc_pidpath` is denied, e.g. under sandboxes).
 pub fn pids_running_from(bundle: &Path) -> Vec<i32> {
-    let Ok(bundle) = bundle.canonicalize() else { return vec![] };
-    let Ok(out) = Command::new("/bin/ps").args(["-axo", "pid=,comm="]).output() else { return vec![] };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let (pid, path) = l.trim_start().split_once(' ')?;
-            let path = Path::new(path.trim());
-            let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            path.starts_with(&bundle).then(|| pid.parse().ok()).flatten()
-        })
-        .collect()
+	let Ok(bundle) = bundle.canonicalize() else { return vec![] };
+	let Ok(out) = Command::new("/bin/ps").args(["-axo", "pid=,comm="]).output() else {
+		return vec![];
+	};
+	String::from_utf8_lossy(&out.stdout)
+		.lines()
+		.filter_map(|l| {
+			let (pid, path) = l.trim_start().split_once(' ')?;
+			let path = Path::new(path.trim());
+			let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+			path.starts_with(&bundle).then(|| pid.parse().ok()).flatten()
+		})
+		.collect()
 }

@@ -28,7 +28,13 @@
 	// where views/components start (like Chrome's #document in an iframe):
 	// stacked, a row per type, each one level in; else one row for all
 	let stacked = $derived(session.stacked_boundaries.get());
-	let marks = $derived(if node.boundaries.is_empty() { 0 } else if stacked { node.boundaries.len() as u32 } else { 1 });
+	let marks = $derived(if node.boundaries.is_empty() {
+		0
+	} else if stacked {
+		node.boundaries.len() as u32
+	} else {
+		1
+	});
 	let base = $derived(depth + marks);
 	let indent = $derived(format!("padding-left: {}px", 8 + base * 14));
 	let reveal = $derived(if selected { session.picks.get().to_string() } else { String::new() });

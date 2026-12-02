@@ -68,7 +68,12 @@ fn frame_costs() {
 		ui.frame(&m);
 		hover_total += t.elapsed();
 	}
-	println!("hover change: {:?} per frame, {} measures per frame, {} full style passes", hover_total / 20, m.0.get() / 20, ui.style_passes - passes);
+	println!(
+		"hover change: {:?} per frame, {} measures per frame, {} full style passes",
+		hover_total / 20,
+		m.0.get() / 20,
+		ui.style_passes - passes
+	);
 	let t = Instant::now();
 	for _ in 0..20 {
 		let _ = ui.paint_list().len();

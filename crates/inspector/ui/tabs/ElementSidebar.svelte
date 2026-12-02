@@ -1,5 +1,6 @@
 <script lang="rust" module>
 	use super::super::widgets::{Field, IconButton};
+	use super::{BoxModel, PropertiesPane, StylesPane};
 	use crate::session::{SIDES, Session, Side, icon};
 </script>
 
@@ -8,6 +9,7 @@
 	let Props { ..rest } = $props();
 	let session = get_context::<Session>().unwrap();
 	let details = $derived(session.element_details());
+	let styles = $derived(session.applied_styles());
 </script>
 
 <div class="side" {...rest}>
@@ -17,39 +19,32 @@
 		{/each}
 	</div>
 	<div class="body">
-		{#if let Some(d) = details}
-			{#if session.side.get() == Side::Properties}
-				{#if let Some((sel, count)) = &d.selector}
-					<text class="section">Unique selector</text>
-					<div class="selector-row">
-						<text class="selector">{sel}</text>
-						<IconButton icon={icon("copy")} onclick={move |_| session.copy(sel.clone())} />
-					</div>
-					{#if session.copied.get()}
-						<text class="note ok">Copied to the clipboard</text>
-					{/if}
-					{#if count != 1}
-						<text class="note warn">Matches {count} elements</text>
-					{/if}
+		{#if let Some(details) = details}
+			{#if session.side.get() == Side::Overview}
+				<PropertiesPane {details} />
+
+				<text class="section">Layout</text>
+				{#if let Some(st) = &styles}
+					<BoxModel frame={details.frame} edges={st.box_edges()} />
+					<text class="section">Styles</text>
+					<StylesPane styles={st.clone()} computed={true} />
 				{/if}
-				<text class="section">Element</text>
-				{#each d.css as (k, v)}
-					<Field name={k} value={v} mono />
-				{/each}
+			{:else if session.side.get() == Side::Styles}
+				{#if let Some(st) = &styles}
+					<StylesPane styles={st.clone()} computed={false} />
+				{/if}
+			{:else if session.side.get() == Side::Properties}
+				<PropertiesPane {details} />
 			{:else if session.side.get() == Side::Component}
 				<text class="section">GPUI element</text>
-				{#each d.gpui as (k, v)}
+				{#each details.gpui as (k, v)}
 					<Field name={k} value={v} />
 				{/each}
 			{:else}
-				<text class="section">Bounds (window points)</text>
-				<div class="box">
-					<text class="box-label">position</text>
-					<text class="box-xy">x {d.frame[0].round()} · y {d.frame[1].round()}</text>
-					<div class="content-box">
-						<text>{d.frame[2].round()} × {d.frame[3].round()}</text>
-					</div>
-				</div>
+				<text class="section">Box model</text>
+				{#if let Some(st) = &styles}
+					<BoxModel frame={details.frame} edges={st.box_edges()} />
+				{/if}
 			{/if}
 		{:else}
 			<text class="empty">Select an element in the tree, or pick one in BetterDiscord with the arrow at the top left.</text>
@@ -99,24 +94,12 @@
 		font-weight: 700;
 		color: var(--muted);
 	}
-	.selector-row {
-		display: flex;
-		flex-direction: row;
-		align-items: flex-start;
-		gap: 4px;
-	}
 	.selector {
 		flex: 1;
 		font-family: monospace;
 		font-size: 11px;
 		color: var(--tag);
 		padding-top: 5px;
-	}
-	.note {
-		font-size: 11px;
-	}
-	.ok {
-		color: var(--ok);
 	}
 	.warn {
 		color: var(--warn);

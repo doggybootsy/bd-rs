@@ -3,7 +3,7 @@
 		checked: bool,
 		label: String,
 	}
-	
+
 	let Props { checked = $bindable(false), label } = $props();
 </script>
 

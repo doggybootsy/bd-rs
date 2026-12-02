@@ -3,7 +3,7 @@
 		active: bool,
 		children: Option<Snippet>,
 	}
-	
+
 	let Props { active = false, children } = $props();
 </script>
 

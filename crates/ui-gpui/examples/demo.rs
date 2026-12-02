@@ -9,32 +9,42 @@ use bd_ui::tags::{div, input};
 use bd_ui::{Component, El};
 
 struct Demo {
-    count: State<i32>,
-    name: State<String>,
+	count: State<i32>,
+	name: State<String>,
 }
 
 impl Component for Demo {
-    type Props = ();
-    const PATH: &'static str = "demo::Demo";
-    fn create(_: State<()>) -> Self {
-        Demo { count: State::new(0), name: State::new(String::from("world")) }
-    }
-    fn render(&self) -> El {
-        let (count, name) = (self.count, self.name);
-        let n = count.get();
-        div().class("app").children([
-            div().class("header").child(El::text(format!("Hello, {}!", name.get()))),
-            div().class("row").children([
-                div().class("button").onclick(move |_| count.update(|c| *c += 1)).child(El::text("Increment")),
-                div().class("button secondary").onclick(move |_| count.set(0)).child(El::text("Reset")),
-                div().class("count").child(El::text(format!("clicked {n} times"))),
-            ]),
-            input().class("field").bind_value(name).attr("placeholder", "Your name"),
-            div().class("list").children((0..40).map(|i| {
-                div().key(i).class("item").class_if("hot", i < n).child(El::text(format!("Row {i}{}", if i < n { "  ★" } else { "" })))
-            })),
-        ])
-    }
+	type Props = ();
+	const PATH: &'static str = "demo::Demo";
+	fn create(_: State<()>) -> Self {
+		Demo {
+			count: State::new(0),
+			name: State::new(String::from("world")),
+		}
+	}
+	fn render(&self) -> El {
+		let (count, name) = (self.count, self.name);
+		let n = count.get();
+		div().class("app").children([
+			div().class("header").child(El::text(format!("Hello, {}!", name.get()))),
+			div().class("row").children([
+				div()
+					.class("button")
+					.onclick(move |_| count.update(|c| *c += 1))
+					.child(El::text("Increment")),
+				div().class("button secondary").onclick(move |_| count.set(0)).child(El::text("Reset")),
+				div().class("count").child(El::text(format!("clicked {n} times"))),
+			]),
+			input().class("field").bind_value(name).attr("placeholder", "Your name"),
+			div().class("list").children((0..40).map(|i| {
+				div()
+					.key(i)
+					.class("item")
+					.class_if("hot", i < n)
+					.child(El::text(format!("Row {i}{}", if i < n { "  ★" } else { "" })))
+			})),
+		])
+	}
 }
 
 const CSS: &str = r#"
@@ -57,6 +67,14 @@ const CSS: &str = r#"
 "#;
 
 fn main() {
-    let opts = bd_ui_gpui::Options { title: "bd_ui demo".into(), width: 520.0, height: 560.0, icon_png: None, icon_png_dark: None, custom_titlebar: false, stylesheets: vec![("demo.css".into(), CSS.into())] };
-    bd_ui_gpui::run(opts, || El::component::<Demo>(()));
+	let opts = bd_ui_gpui::Options {
+		title: "bd_ui demo".into(),
+		width: 520.0,
+		height: 560.0,
+		icon_png: None,
+		icon_png_dark: None,
+		custom_titlebar: false,
+		stylesheets: vec![("demo.css".into(), CSS.into())],
+	};
+	bd_ui_gpui::run(opts, || El::component::<Demo>(()));
 }

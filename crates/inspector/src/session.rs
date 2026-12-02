@@ -45,16 +45,108 @@ impl<T> std::ops::Deref for Shared<T> {
 /// The Elements sidebar's panes (Chrome's Styles/Computed/… row).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
+	Overview,
+	Styles,
 	Properties,
 	Component,
 	Layout,
 }
 
-pub const SIDES: [(Side, &str); 3] = [
+pub const SIDES: [(Side, &str); 5] = [
+	(Side::Overview, "Overview"),
+	(Side::Styles, "Styles"),
 	(Side::Properties, "Properties"),
 	(Side::Component, "Component"),
 	(Side::Layout, "Layout"),
 ];
+
+/// One declaration as the Styles pane shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleDecl {
+	pub name: String,
+	pub value: String,
+	pub important: bool,
+	/// a rule that wins sets it (struck through)
+	pub overridden: bool,
+	/// BetterDiscord draws it (else: matched, not painted yet)
+	pub painted: bool,
+	/// the CSS engine doesn't take it (why)
+	pub unsupported: Option<String>,
+}
+
+/// A rule matching the element (or an ancestor, for what it inherits).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleBlock {
+	pub selector: String,
+	/// where it comes from: `custom.css:12`, or what it's inherited from
+	pub source: String,
+	pub inherited: bool,
+	pub decls: Vec<StyleDecl>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppliedStyles {
+	/// highest priority first, then each ancestor's inherited ones
+	pub blocks: Vec<StyleBlock>,
+	/// the winning value of every property set: (property, value, painted)
+	pub computed: Vec<(String, String, bool)>,
+}
+
+/// Margin, border and padding as the stylesheet sets them (top, right,
+/// bottom, left; "–" where nothing sets it), for the box-model diagram.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxEdges {
+	pub margin: [String; 4],
+	pub border: [String; 4],
+	pub padding: [String; 4],
+}
+
+impl AppliedStyles {
+	pub fn box_edges(&self) -> BoxEdges {
+		// (a shorthand's longhands carry its whole text: pick this side's part)
+		let side_of = |v: &str, k: usize, border: bool| -> String {
+			let t: Vec<&str> = v.split_whitespace().collect();
+			let t: Vec<&str> = if border {
+				// `1px solid red`: the width
+				t.into_iter()
+					.filter(|x| x.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.'))
+					.collect()
+			} else {
+				t
+			};
+			let pick = match t.len() {
+				0 => return "–".into(),
+				1 => t[0],
+				2 => t[k % 2],
+				3 => t[[0, 1, 2, 1][k]],
+				_ => t[k],
+			};
+			pick.trim_end_matches("px").to_owned()
+		};
+		let get = |name: String, k: usize, border: bool| {
+			self.computed
+				.iter()
+				.find(|(n, _, _)| *n == name)
+				.map(|(_, v, _)| side_of(v, k, border))
+				.unwrap_or_else(|| "–".into())
+		};
+		let sides = ["top", "right", "bottom", "left"];
+		BoxEdges {
+			margin: [0, 1, 2, 3].map(|k| get(format!("margin-{}", sides[k]), k, false)),
+			border: [0, 1, 2, 3].map(|k| get(format!("border-{}-width", sides[k]), k, true)),
+			padding: [0, 1, 2, 3].map(|k| get(format!("padding-{}", sides[k]), k, false)),
+		}
+	}
+}
+
+/// Properties BetterDiscord's paint tier draws (the rest match but aren't
+/// painted yet).
+fn painted_property(name: &str) -> bool {
+	matches!(
+		name,
+		"background" | "background-color" | "color" | "opacity" | "border" | "border-color" | "border-width" | "border-radius"
+	) || (name.starts_with("border-") && (name.ends_with("-color") || name.ends_with("-width") || name.ends_with("-radius")))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -81,54 +173,98 @@ pub fn level_idx(l: &str) -> usize {
 	LEVELS.iter().position(|x| *x == l).unwrap_or(2)
 }
 
-/// One rule on the CSS tab: `selector { declarations }`.
-#[derive(Clone, Copy, PartialEq)]
-pub struct CssRule {
-	pub selector: State<String>,
-	pub decls: State<String>,
-	pub on: State<bool>,
+/// What the CSS engine makes of the stylesheet on the CSS tab.
+#[derive(Clone, PartialEq, Default)]
+pub struct SheetReport {
+	/// (is an error, line, column, message)
+	pub problems: Vec<(bool, u32, u32, String)>,
+	/// (selector as written, line, elements it matches or why it doesn't parse)
+	pub rules: Vec<(String, u32, Result<usize, String>)>,
 }
 
-impl CssRule {
-	pub fn new(selector: &str, decls: &str, on: bool) -> CssRule {
-		CssRule { selector: State::new(selector.into()), decls: State::new(decls.into()), on: State::new(on) }
-	}
-}
-
-/// What the CSS engine makes of a rule, against the current element tree.
-#[derive(Clone, PartialEq)]
-pub struct CssReport {
-	/// elements the selector matches, or why it doesn't parse
-	pub matches: Result<usize, String>,
-	/// (is an error, message): parse errors, then per-declaration notes
-	pub notes: Vec<(bool, String)>,
-	/// declarations the engine understood
-	pub ok_decls: usize,
-}
-
-/// Check one rule: parse `selector { decls }` with the real parser and match
-/// the selector against the style tree.
-pub fn css_report(style: &StyleTree, selector: &str, decls: &str) -> CssReport {
-	let selector = selector.trim();
-	let matches = if selector.is_empty() { Ok(0) } else { style.query(selector).map(|m| m.len()) };
-	let mut notes = vec![];
-	let mut ok_decls = 0;
-	if !selector.is_empty() || !decls.trim().is_empty() {
-		let sheet = bd_css::stylesheet::Stylesheet::parse(&format!("{} {{ {} }}", if selector.is_empty() { "*" } else { selector }, decls), &Default::default());
-		notes.extend(sheet.errors.iter().map(|e| (true, e.message.clone())));
-		notes.extend(sheet.warnings.iter().map(|e| (false, e.message.clone())));
-		for r in &sheet.rules {
-			if let bd_css::stylesheet::Rule::Style(st) = r {
-				for d in &st.decls {
-					match &d.parsed {
-						bd_css::stylesheet::DeclValue::Unsupported(why) => notes.push((false, format!("{}: not applied ({why})", d.name))),
-						_ => ok_decls += 1,
+/// Parse the stylesheet with the real parser and match every rule's
+/// selector against the element tree.
+pub fn sheet_report(style: &StyleTree, css: &str) -> SheetReport {
+	use bd_css::stylesheet::{DeclValue, Rule, Stylesheet};
+	let sheet = Stylesheet::parse(css, &Default::default());
+	let mut r = SheetReport::default();
+	r.problems
+		.extend(sheet.errors.iter().map(|e| (true, e.line, e.column, e.message.clone())));
+	r.problems
+		.extend(sheet.warnings.iter().map(|e| (false, e.line, e.column, e.message.clone())));
+	fn walk(rules: &[Rule], style: &StyleTree, r: &mut SheetReport) {
+		for rule in rules {
+			match rule {
+				Rule::Style(st) => {
+					r.rules
+						.push((st.selector_text.clone(), st.line, style.query(&st.selector_text).map(|m| m.len())));
+					for d in &st.decls {
+						// (unless the parser already said so)
+						if let DeclValue::Unsupported(why) = &d.parsed
+							&& !r.problems.iter().any(|p| p.3.contains(&format!("`{}`", d.name)))
+						{
+							r.problems.push((false, st.line, 0, format!("{}: not applied ({why})", d.name)));
+						}
 					}
 				}
+				Rule::Media(_, inner) | Rule::Supports(_, inner) | Rule::Layer(_, inner) => walk(inner, style, r),
+				_ => {}
 			}
 		}
 	}
-	CssReport { matches, notes, ok_decls }
+	walk(&sheet.rules, style, &mut r);
+	r.problems.sort_by_key(|p| (p.1, p.2));
+	r
+}
+
+/// Property names the CSS engine understands (longhands and shorthands),
+/// one per line: the editor's completions.
+pub fn css_property_names() -> String {
+	use bd_css::properties::{PropertyId, longhands};
+	let mut v: Vec<&str> = PropertyId::ALL.iter().map(|p| p.name()).collect();
+	const SHORTHANDS: &[&str] = &[
+		"margin",
+		"padding",
+		"inset",
+		"border",
+		"border-width",
+		"border-color",
+		"border-style",
+		"border-radius",
+		"border-top",
+		"border-right",
+		"border-bottom",
+		"border-left",
+		"background",
+		"flex",
+		"flex-flow",
+		"gap",
+		"font",
+		"overflow",
+		"outline",
+		"text-decoration",
+		"scrollbar-color",
+	];
+	v.extend(SHORTHANDS.iter().copied().filter(|n| longhands(n).is_some()));
+	v.sort_unstable();
+	v.dedup();
+	v.join("\n")
+}
+
+/// Selectors the current element tree offers (tags, `#ids`, `.classes`),
+/// one per line: the editor's completions.
+pub fn selector_names(style: &StyleTree) -> String {
+	let mut v: Vec<String> = vec![];
+	for n in &style.tree.nodes {
+		v.push(n.tag.clone());
+		if let Some(i) = &n.id {
+			v.push(format!("#{i}"));
+		}
+		v.extend(n.classes.iter().map(|c| format!(".{c}")));
+	}
+	v.sort_unstable();
+	v.dedup();
+	v.join("\n")
 }
 
 /// The inspector's own settings: `inspector-settings.json` beside the
@@ -136,8 +272,10 @@ pub fn css_report(style: &StyleTree, selector: &str, decls: &str) -> CssReport {
 pub struct Settings {
 	pub stacked_boundaries: bool,
 	pub hide_layout_boxes: bool,
-	/// CSS tab: (selector, declarations, enabled)
-	pub css_rules: Vec<(String, String, bool)>,
+	/// CSS tab: the stylesheet being written
+	pub css_text: String,
+	/// the tab open last time
+	pub tab: Tab,
 }
 
 impl Settings {
@@ -147,23 +285,50 @@ impl Settings {
 
 	/// Saved settings; defaults for anything missing.
 	pub fn load(discovery: &std::path::Path) -> Settings {
-		let v: Value = std::fs::read(Self::path(discovery)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+		let v: Value = std::fs::read(Self::path(discovery))
+			.ok()
+			.and_then(|b| serde_json::from_slice(&b).ok())
+			.unwrap_or_default();
 		Settings {
 			stacked_boundaries: v["stacked_boundaries"].as_bool().unwrap_or(true),
 			hide_layout_boxes: v["hide_layout_boxes"].as_bool().unwrap_or(false),
-			css_rules: v["css_rules"]
-				.as_array()
-				.map(|a| {
-					a.iter()
-						.filter_map(|r| Some((r[0].as_str()?.to_owned(), r[1].as_str()?.to_owned(), r[2].as_bool().unwrap_or(true))))
-						.collect()
-				})
-				.unwrap_or_default(),
+			tab: TABS
+				.iter()
+				.find(|(_, n)| Some(*n) == v["tab"].as_str())
+				.map(|(t, _)| *t)
+				.unwrap_or(Tab::Elements),
+			css_text: v["css_text"].as_str().map(str::to_owned).unwrap_or_else(|| {
+				// the earlier one-line rules, as a stylesheet
+				v["css_rules"]
+					.as_array()
+					.map(|a| {
+						a.iter()
+							.filter_map(|r| {
+								let (sel, decls) = (r[0].as_str()?, r[1].as_str()?);
+								let body: Vec<String> = decls
+									.split(';')
+									.map(str::trim)
+									.filter(|d| !d.is_empty())
+									.map(|d| format!("\t{d};"))
+									.collect();
+								let rule = format!("{sel} {{\n{}\n}}\n", body.join("\n"));
+								Some(if r[2].as_bool().unwrap_or(true) {
+									rule
+								} else {
+									format!("/* {rule} */\n")
+								})
+							})
+							.collect::<Vec<_>>()
+							.join("\n")
+					})
+					.unwrap_or_default()
+			}),
 		}
 	}
 
 	pub fn save(&self, discovery: &std::path::Path) {
-		let v = json!({ "stacked_boundaries": self.stacked_boundaries, "hide_layout_boxes": self.hide_layout_boxes, "css_rules": self.css_rules });
+		let tab = TABS.iter().find(|(t, _)| *t == self.tab).map(|(_, n)| *n).unwrap_or("Elements");
+		let v = json!({ "stacked_boundaries": self.stacked_boundaries, "hide_layout_boxes": self.hide_layout_boxes, "css_text": self.css_text, "tab": tab });
 		if let Ok(b) = serde_json::to_vec_pretty(&v) {
 			let _ = std::fs::write(Self::path(discovery), b);
 		}
@@ -187,8 +352,16 @@ impl Boundary {
 		let base = path.split('<').next().unwrap_or(path);
 		let (module, name) = base.rsplit_once("::").unwrap_or(("", base));
 		// generic arguments stay on the name (`List<Row>` → `List<…>`)
-		let name = if base.len() < path.len() { format!("{name}<…>") } else { name.to_owned() };
-		Boundary { kind, name, module: module.to_owned() }
+		let name = if base.len() < path.len() {
+			format!("{name}<…>")
+		} else {
+			name.to_owned()
+		};
+		Boundary {
+			kind,
+			name,
+			module: module.to_owned(),
+		}
 	}
 }
 
@@ -227,7 +400,12 @@ impl ENode {
 		for p in n.views.iter().chain(&n.components).chain(&n.elements) {
 			text += &format!(" {p}");
 		}
-		let boundaries = n.views.iter().map(|v| Boundary::new("view", v)).chain(n.components.iter().map(|c| Boundary::new("component", c))).collect();
+		let boundaries = n
+			.views
+			.iter()
+			.map(|v| Boundary::new("view", v))
+			.chain(n.components.iter().map(|c| Boundary::new("component", c)))
+			.collect();
 		let content = n.text.clone();
 		let layout_box = css.tag == "box";
 		Shared::new(ENode {
@@ -352,6 +530,10 @@ struct Inner {
 	client: Option<Client>,
 	pending: HashMap<u64, Pending>,
 	last_refresh: Instant,
+	/// last connection attempt (it retries while BetterDiscord isn't there)
+	last_connect: Instant,
+	/// last message from BetterDiscord (a connection that stays silent is dead)
+	last_rx: Instant,
 	/// last element / view tree responses: an unchanged refresh changes nothing
 	last_elements: Value,
 	last_views: Value,
@@ -392,8 +574,8 @@ pub struct Session {
 	/// Elements tree: show layout boxes (`box`: no GPUI element) or only
 	/// their contents. Saved in the settings file.
 	pub hide_layout_boxes: State<bool>,
-	/// CSS tab: the rules being written (saved in the settings file)
-	pub css_rules: State<Vec<CssRule>>,
+	/// CSS tab: the stylesheet being written (saved in the settings file)
+	pub css_text: State<String>,
 	// console, plugins
 	pub logs: State<Vec<LogLine>>,
 	pub log_filter: State<String>,
@@ -407,8 +589,13 @@ impl Session {
 	/// Save the user's settings (next to the discovery file).
 	pub fn save_settings(&self) {
 		let discovery = self.inner.borrow().discovery.clone();
-		let css_rules = self.css_rules.get().iter().map(|r| (r.selector.get(), r.decls.get(), r.on.get())).collect();
-		Settings { stacked_boundaries: self.stacked_boundaries.get(), hide_layout_boxes: self.hide_layout_boxes.get(), css_rules }.save(&discovery);
+		Settings {
+			stacked_boundaries: self.stacked_boundaries.get(),
+			hide_layout_boxes: self.hide_layout_boxes.get(),
+			css_text: self.css_text.get(),
+			tab: self.tab.get(),
+		}
+		.save(&discovery);
 	}
 
 	/// Create the state (call from a component's `create`, which owns it).
@@ -416,7 +603,7 @@ impl Session {
 		Session {
 			status: State::new("not connected".into()),
 			connected: State::new(false),
-			tab: State::new(Tab::Elements),
+			tab: State::new(Settings::load(&discovery).tab),
 			auto_refresh: State::new(true),
 			info: State::new(None),
 			views: State::new(Shared::new(vec![])),
@@ -430,13 +617,13 @@ impl Session {
 			el_query: State::new(String::new()),
 			picking: State::new(false),
 			picks: State::new(0),
-			side: State::new(Side::Properties),
+			side: State::new(Side::Overview),
 			side_w: State::new(360.0),
 			hover: State::new(None),
 			copied: State::new(false),
 			stacked_boundaries: State::new(Settings::load(&discovery).stacked_boundaries),
 			hide_layout_boxes: State::new(Settings::load(&discovery).hide_layout_boxes),
-			css_rules: State::new(Settings::load(&discovery).css_rules.into_iter().map(|(s, d, on)| CssRule::new(&s, &d, on)).collect()),
+			css_text: State::new(Settings::load(&discovery).css_text),
 			logs: State::new(vec![]),
 			log_filter: State::new(String::new()),
 			min_level: State::new(2),
@@ -446,6 +633,8 @@ impl Session {
 				client: None,
 				pending: HashMap::new(),
 				last_refresh: Instant::now(),
+				last_connect: Instant::now(),
+				last_rx: Instant::now(),
 				last_elements: Value::Null,
 				last_views: Value::Null,
 			})),
@@ -475,12 +664,18 @@ impl Session {
 	// ---------------------------------------------------------- connection
 
 	pub fn connect(&self) {
+		{
+			let mut i = self.inner.borrow_mut();
+			i.last_connect = Instant::now();
+			i.last_rx = Instant::now();
+		}
 		self.logs.set(vec![]);
 		let notify = self.notify.clone();
 		let path = self.inner.borrow().discovery.clone();
 		let mut inner = self.inner.borrow_mut();
 		inner.pending.clear();
-		match Client::connect(&path, move || notify.notify()) {
+		let res = Client::connect(&path, move || notify.notify());
+		match res {
 			Ok(c) => {
 				self.status.set(format!("connecting to pid {}…", c.discovery.pid));
 				inner.client = Some(c);
@@ -524,6 +719,15 @@ impl Session {
 	}
 
 	fn tick(&self) {
+		// BetterDiscord restarted (or isn't up yet): reconnect on its own,
+		// which also sends the stylesheet again
+		// (a connection nothing has come back on for a while is gone too:
+		// its auto-refresh is answered every 2 s)
+		let silent = self.auto_refresh.get() && !self.picking.get() && self.inner.borrow().last_rx.elapsed() > Duration::from_secs(6);
+		if (!self.connected.get() || silent) && self.inner.borrow().last_connect.elapsed() > Duration::from_secs(1) {
+			self.connect();
+			return;
+		}
 		let due = self.inner.borrow().last_refresh.elapsed() > Duration::from_secs(2);
 		if due && self.connected.get() && self.auto_refresh.get() && !self.picking.get() {
 			self.refresh();
@@ -533,6 +737,7 @@ impl Session {
 	pub fn set_tab(&self, t: Tab) {
 		if self.tab.get() != t {
 			self.tab.set(t);
+			self.save_settings();
 			self.refresh();
 		}
 	}
@@ -543,6 +748,9 @@ impl Session {
 			Some(c) => c.inbox.try_iter().collect(),
 			None => return,
 		};
+		if !msgs.is_empty() {
+			self.inner.borrow_mut().last_rx = Instant::now();
+		}
 		for m in msgs {
 			match m {
 				ServerMsg::Response { id, result, error } => {
@@ -565,6 +773,8 @@ impl Session {
 						Pending::Hello => {
 							self.status.set(format!("connected · pid {}", v["pid"]));
 							self.call("logs.recent", Value::Null, Pending::Logs);
+							// the stylesheet being written applies from the start
+							self.call("css.set", json!({ "css": self.css_text.get() }), Pending::Ignore);
 							self.call("logs.subscribe", Value::Null, Pending::Ignore);
 							self.refresh();
 						}
@@ -708,12 +918,11 @@ impl Session {
 		self.call(if on { "pick.start" } else { "pick.stop" }, Value::Null, Pending::Ignore);
 	}
 
-	pub fn add_css_rule(&self) {
-		self.css_rules.update(|v| v.push(CssRule::new("", "", true)));
-	}
-
-	pub fn remove_css_rule(&self, rule: CssRule) {
-		self.css_rules.update(|v| v.retain(|r| *r != rule));
+	/// Send the CSS tab's stylesheet to BetterDiscord, which paints it.
+	pub fn apply_css(&self) {
+		if self.connected.get() {
+			self.call("css.set", json!({ "css": self.css_text.get() }), Pending::Ignore);
+		}
 	}
 
 	/// Show what a selector matches in the Elements tab.
@@ -750,7 +959,11 @@ impl Session {
 /// Status text short enough for the title bar (it has no ellipsis of its own yet).
 fn short_status(s: &str) -> String {
 	const MAX: usize = 80;
-	if s.chars().count() <= MAX { s.to_owned() } else { s.chars().take(MAX - 1).collect::<String>() + "…" }
+	if s.chars().count() <= MAX {
+		s.to_owned()
+	} else {
+		s.chars().take(MAX - 1).collect::<String>() + "…"
+	}
 }
 
 /// The system clipboard (the standalone backend has none yet).
@@ -865,6 +1078,113 @@ fn find_el(n: &Shared<ENode>, id: u64) -> Option<Shared<ENode>> {
 }
 
 impl Session {
+	/// The stylesheet's rules for the selected element, like a browser's
+	/// Styles pane: matching rules (highest priority first, overridden
+	/// declarations marked), then what it inherits from its ancestors.
+	pub fn applied_styles(&self) -> Option<AppliedStyles> {
+		use bd_css::properties::PropertyId;
+		use bd_css::stylesheet::{DeclValue, Rule, Stylesheet};
+		let id = self.el_selected.get()?;
+		let style = self.style.get();
+		let &i = style.index.get(&id)?;
+		let css = self.css_text.get();
+		let mut engine = bd_css::StyleEngine::new();
+		engine.add_sheet(bd_css::Origin::Custom, "custom.css", &css);
+		// selector → line, from the sheet as written
+		let mut lines: Vec<(String, u32)> = vec![];
+		fn walk(rules: &[Rule], out: &mut Vec<(String, u32)>) {
+			for r in rules {
+				match r {
+					Rule::Style(st) => out.push((st.selector_text.clone(), st.line)),
+					Rule::Media(_, inner) | Rule::Supports(_, inner) | Rule::Layer(_, inner) => walk(inner, out),
+					_ => {}
+				}
+			}
+		}
+		walk(&Stylesheet::parse(&css, &Default::default()).rules, &mut lines);
+		let line_of = |sel: &str| lines.iter().find(|(s, _)| s == sel).map(|(_, l)| *l);
+		// the longhands a declaration sets (its own name if it isn't parsed)
+		let sets = |d: &bd_css::stylesheet::Declaration| -> Vec<String> {
+			match &d.parsed {
+				DeclValue::Parsed(v) => v.iter().map(|(p, _)| p.name().to_owned()).collect(),
+				_ => vec![d.name.clone()],
+			}
+		};
+		let label = |n: usize| {
+			let nd = &style.tree.nodes[n];
+			let mut l = nd.tag.clone();
+			if let Some(id) = &nd.id {
+				l.push_str(&format!("#{id}"));
+			} else if let Some(c) = nd.classes.first() {
+				l.push_str(&format!(".{c}"));
+			}
+			l
+		};
+		let mut out = AppliedStyles::default();
+		// property → (value, painted): the winners (important first)
+		let mut won: Vec<(String, String, bool)> = vec![];
+		let mut chain = vec![i];
+		let mut at = i;
+		while let Some(p) = style.tree.nodes[at].parent() {
+			chain.push(p);
+			at = p;
+		}
+		for (depth, &n) in chain.iter().enumerate() {
+			let inherited = depth > 0;
+			let mut rules = engine.matched_rules(style.tree.node(n));
+			rules.reverse();
+			// important declarations win over normal ones: settle those first
+			let mut blocks: Vec<StyleBlock> = vec![];
+			for pass in [true, false] {
+				for (k, r) in rules.iter().enumerate() {
+					if blocks.len() <= k {
+						blocks.push(StyleBlock {
+							selector: r.selector.clone(),
+							source: if inherited {
+								format!("inherited from {}", label(n))
+							} else {
+								line_of(&r.selector)
+									.map(|l| format!("custom.css:{l}"))
+									.unwrap_or_else(|| "custom.css".into())
+							},
+							inherited,
+							decls: vec![],
+						});
+					}
+					for d in r.decls.iter().filter(|d| d.important == pass) {
+						let props = sets(d);
+						// from an ancestor only what is inherited counts
+						if inherited && !props.iter().any(|p| PropertyId::from_name(p).is_some_and(|p| p.inherited())) {
+							continue;
+						}
+						let overridden = props.iter().all(|p| won.iter().any(|w| &w.0 == p));
+						let painted = painted_property(&d.name);
+						for p in &props {
+							if !won.iter().any(|w| &w.0 == p) {
+								won.push((p.clone(), d.value.clone(), painted_property(p)));
+							}
+						}
+						blocks[k].decls.push(StyleDecl {
+							name: d.name.clone(),
+							value: d.value.clone(),
+							important: d.important,
+							overridden,
+							painted,
+							unsupported: match &d.parsed {
+								DeclValue::Unsupported(why) => Some((*why).to_owned()),
+								_ => None,
+							},
+						});
+					}
+				}
+			}
+			out.blocks.extend(blocks.into_iter().filter(|b| !b.decls.is_empty()));
+		}
+		won.sort_by(|a, b| a.0.cmp(&b.0));
+		out.computed = won;
+		Some(out)
+	}
+
 	pub fn element_details(&self) -> Option<Details> {
 		let id = self.el_selected.get()?;
 		let els = self.elements.get();
@@ -909,16 +1229,15 @@ impl Session {
 		}
 		let g = &n.data;
 		let list = |v: &[String]| if v.is_empty() { "—".to_owned() } else { v.join("\n") };
-		let id_path: Vec<String> = g
-			.id
-			.iter()
-			.map(|p| match (&p.name, p.index, &p.other) {
-				(Some(n), Some(i), _) => format!("{n}[{i}]"),
-				(Some(n), None, _) => n.clone(),
-				(None, Some(i), _) => i.to_string(),
-				(None, None, o) => format!("({})", o.as_deref().unwrap_or("?")),
-			})
-			.collect();
+		let id_path: Vec<String> =
+			g.id.iter()
+				.map(|p| match (&p.name, p.index, &p.other) {
+					(Some(n), Some(i), _) => format!("{n}[{i}]"),
+					(Some(n), None, _) => n.clone(),
+					(None, Some(i), _) => i.to_string(),
+					(None, None, o) => format!("({})", o.as_deref().unwrap_or("?")),
+				})
+				.collect();
 		d.gpui = vec![
 			(
 				"kind".into(),

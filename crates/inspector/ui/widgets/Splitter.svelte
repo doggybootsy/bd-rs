@@ -4,7 +4,7 @@
 		min: f32,
 		max: f32,
 	}
-	
+
 	let Props { width = $bindable(320.0), min = 200.0, max = 900.0 } = $props();
 	// (pointer x, width) when the drag started
 	let mut start = $state((0.0f32, 0.0f32));

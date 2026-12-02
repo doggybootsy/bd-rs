@@ -5,25 +5,25 @@
 #![allow(clippy::all, unused_variables)]
 
 pub fn _state<T>(v: T) -> T {
-    v
+	v
 }
 pub fn _state_raw<T>(v: T) -> T {
-    v
+	v
 }
 pub fn _derived<T>(v: T) -> T {
-    v
+	v
 }
 pub fn _derived_by<T>(f: impl FnOnce() -> T) -> T {
-    f()
+	f()
 }
 pub fn _effect<R>(f: impl FnOnce() -> R) {}
 pub fn _effect_pre<R>(f: impl FnOnce() -> R) {}
 pub fn _bindable<T>(v: T) -> T {
-    v
+	v
 }
 /// `$props()`: the destructured props, typed by `struct Props`
 pub fn _props<T>() -> T {
-    unreachable!()
+	unreachable!()
 }
 /// a markup expression: it only has to type-check
 pub fn __bd_show<T: ?Sized>(_: &T) {}
@@ -31,12 +31,12 @@ pub fn __bd_show<T: ?Sized>(_: &T) {}
 pub fn __bd_on(_: impl FnMut(&crate::Event)) {}
 /// `{:then v}`
 pub fn __bd_await<F: std::future::IntoFuture>(_: F) -> F::Output {
-    unreachable!()
+	unreachable!()
 }
 /// `{:catch e}`
 pub fn __bd_await_err<F, T, E>(_: F) -> E
 where
-    F: std::future::IntoFuture<Output = Result<T, E>>,
+	F: std::future::IntoFuture<Output = Result<T, E>>,
 {
-    unreachable!()
+	unreachable!()
 }

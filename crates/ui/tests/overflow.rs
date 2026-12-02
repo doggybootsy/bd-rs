@@ -8,24 +8,26 @@ use bd_ui::{Component, El, Font, TextMeasure, Ui};
 
 struct Mono;
 impl TextMeasure for Mono {
-    fn measure(&self, text: &str, font: &Font, _: Option<f32>) -> (f32, f32) {
-        (text.chars().count() as f32 * font.size * 0.5, font.line_height)
-    }
+	fn measure(&self, text: &str, font: &Font, _: Option<f32>) -> (f32, f32) {
+		(text.chars().count() as f32 * font.size * 0.5, font.line_height)
+	}
 }
 
 struct App;
 impl Component for App {
-    type Props = ();
-    const PATH: &'static str = "tests::App";
-    fn create(_: State<()>) -> Self {
-        App
-    }
-    fn render(&self) -> El {
-        div().class("app").children([
-            div().class("header").child(El::text("Hello")),
-            div().class("list").children((0..40).map(|i| div().key(i).class("item").child(El::text(format!("Row {i}"))))),
-        ])
-    }
+	type Props = ();
+	const PATH: &'static str = "tests::App";
+	fn create(_: State<()>) -> Self {
+		App
+	}
+	fn render(&self) -> El {
+		div().class("app").children([
+			div().class("header").child(El::text("Hello")),
+			div()
+				.class("list")
+				.children((0..40).map(|i| div().key(i).class("item").child(El::text(format!("Row {i}"))))),
+		])
+	}
 }
 
 const CSS: &str = "
@@ -36,18 +38,24 @@ const CSS: &str = "
 
 #[test]
 fn scroll_list_starts_at_top() {
-    let mut ui = Ui::new(El::component::<App>(()));
-    ui.set_viewport(520.0, 530.0);
-    assert!(ui.add_stylesheet(Origin::Base, "t.css", CSS).is_empty());
-    ui.frame(&Mono);
-    let list = ui.rect(ui.find(".list").unwrap()).unwrap();
-    let items = ui.query(".item").unwrap();
-    let first = ui.rect(items[0]).unwrap();
-    let last = ui.rect(*items.last().unwrap()).unwrap();
-    eprintln!("list {list:?}\nfirst {first:?}\nlast {last:?}\nscroll {:?}", ui.scroll_offset(ui.find(".list").unwrap()));
-    assert!(list.h < 530.0, "list fits the window: {list:?}");
-    assert!((first.y - (list.y + 6.0)).abs() < 0.5, "first row at the top of the list: {first:?} in {list:?}");
-    assert!(last.y > list.y + list.h, "last row below the fold: {last:?}");
+	let mut ui = Ui::new(El::component::<App>(()));
+	ui.set_viewport(520.0, 530.0);
+	assert!(ui.add_stylesheet(Origin::Base, "t.css", CSS).is_empty());
+	ui.frame(&Mono);
+	let list = ui.rect(ui.find(".list").unwrap()).unwrap();
+	let items = ui.query(".item").unwrap();
+	let first = ui.rect(items[0]).unwrap();
+	let last = ui.rect(*items.last().unwrap()).unwrap();
+	eprintln!(
+		"list {list:?}\nfirst {first:?}\nlast {last:?}\nscroll {:?}",
+		ui.scroll_offset(ui.find(".list").unwrap())
+	);
+	assert!(list.h < 530.0, "list fits the window: {list:?}");
+	assert!(
+		(first.y - (list.y + 6.0)).abs() < 0.5,
+		"first row at the top of the list: {first:?} in {list:?}"
+	);
+	assert!(last.y > list.y + list.h, "last row below the fold: {last:?}");
 }
 
 // ------------------------------------------------------------------ scrollbars
@@ -103,12 +111,20 @@ fn scrollbar_painted_dragged_and_paged() {
 fn scrollbar_width_none_and_no_overflow() {
 	let mut ui = list_ui(".list { scrollbar-width: none; }");
 	let list = ui.rect(ui.find(".list").unwrap()).unwrap();
-	let quads = ui.frame(&Mono).iter().filter(|o| matches!(o, bd_ui::PaintOp::Quad { rect, .. } if rect.x > list.x + list.w - 14.0 && rect.w < 12.0)).count();
+	let quads = ui
+		.frame(&Mono)
+		.iter()
+		.filter(|o| matches!(o, bd_ui::PaintOp::Quad { rect, .. } if rect.x > list.x + list.w - 14.0 && rect.w < 12.0))
+		.count();
 	assert_eq!(quads, 0, "scrollbar-width: none");
 	// a list that fits shows no scrollbar
 	let mut ui = list_ui(".item { padding: 0px; font-size: 1px; line-height: 1px; }");
 	let list = ui.rect(ui.find(".list").unwrap()).unwrap();
-	let quads = ui.frame(&Mono).iter().filter(|o| matches!(o, bd_ui::PaintOp::Quad { rect, .. } if rect.x > list.x + list.w - 14.0 && rect.w < 12.0)).count();
+	let quads = ui
+		.frame(&Mono)
+		.iter()
+		.filter(|o| matches!(o, bd_ui::PaintOp::Quad { rect, .. } if rect.x > list.x + list.w - 14.0 && rect.w < 12.0))
+		.count();
 	assert_eq!(quads, 0, "no overflow, no scrollbar");
 }
 
@@ -135,13 +151,19 @@ impl Component for Log {
 	fn render(&self) -> El {
 		let n = ROWS.with(|r| r.borrow().unwrap()).get();
 		let sel = SEL.with(|r| r.borrow().unwrap()).get();
-		div().class("app").children([div().class("list").attr("stick-to-bottom", "").children((0..n).map(|i| {
-			let row = div().key(i).class("item").child(El::text(format!("Row {i}")));
-			let row = row
-				.onmouseenter(move |_| HOVERS.with(|h| h.borrow_mut().push(format!("enter {i}"))))
-				.onmouseleave(move |_| HOVERS.with(|h| h.borrow_mut().push(format!("leave {i}"))));
-			if i == sel { row.class("sel").attr("reveal", format!("{sel}")) } else { row.attr("reveal", "") }
-		}))])
+		div()
+			.class("app")
+			.children([div().class("list").attr("stick-to-bottom", "").children((0..n).map(|i| {
+				let row = div().key(i).class("item").child(El::text(format!("Row {i}")));
+				let row = row
+					.onmouseenter(move |_| HOVERS.with(|h| h.borrow_mut().push(format!("enter {i}"))))
+					.onmouseleave(move |_| HOVERS.with(|h| h.borrow_mut().push(format!("leave {i}"))));
+				if i == sel {
+					row.class("sel").attr("reveal", format!("{sel}"))
+				} else {
+					row.attr("reveal", "")
+				}
+			}))])
 	}
 }
 

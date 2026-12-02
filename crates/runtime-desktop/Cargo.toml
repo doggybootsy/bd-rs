@@ -20,3 +20,6 @@ serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys.workspace = true
+
+[features]
+macos-disable-keychain = []

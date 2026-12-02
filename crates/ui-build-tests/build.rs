@@ -1,3 +1,3 @@
 fn main() {
-    bd_ui_build::compile("ui");
+	bd_ui_build::compile("ui");
 }

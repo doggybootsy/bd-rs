@@ -4,7 +4,7 @@
 		value: String,
 		mono: bool,
 	}
-	
+
 	let Props { name, value, mono = false } = $props();
 </script>
 

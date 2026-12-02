@@ -60,9 +60,15 @@ pub fn shadow(file: &str) -> Result<Shadow, Error> {
 /// shadows use: a prop change shows up everywhere as it's typed, no build.
 pub fn shadow_for(file: &str, name: &str, label: &str) -> Result<Shadow, Error> {
 	let f = parse(file)?;
-	let mut w = W { file, out: String::new(), segs: vec![] };
+	let mut w = W {
+		file,
+		out: String::new(),
+		segs: vec![],
+	};
 	w.raw("// rust-analyzer's view of a .svelte file (bd_ui_build). Generated: don't edit.\n");
-	w.raw("#[allow(unused_imports)]\nuse super::*;\n#[allow(unused_imports)]\nuse ::bd_ui::prelude::*;\n#[allow(unused_imports)]\nuse ::bd_ui::ide::*;\n\n");
+	w.raw(
+		"#[allow(unused_imports)]\nuse super::*;\n#[allow(unused_imports)]\nuse ::bd_ui::prelude::*;\n#[allow(unused_imports)]\nuse ::bd_ui::ide::*;\n\n",
+	);
 	if let Some(m) = &f.module {
 		w.src(m);
 		w.raw("\n\n");
@@ -141,7 +147,10 @@ fn ide_props(w: &mut W, name: &str, label: &str, sc: Option<&crate::script::Scri
 			} else {
 				format!("impl ::bd_ui::IntoProp<{ty}>")
 			};
-			w.raw(&format!("\t/// bd-svelte: {label}:{l}:{c}\n\tpub fn {}(self, v: {arg}) -> Self {{ self }}\n", raw_ident(&prop)));
+			w.raw(&format!(
+				"\t/// bd-svelte: {label}:{l}:{c}\n\tpub fn {}(self, v: {arg}) -> Self {{ self }}\n",
+				raw_ident(&prop)
+			));
 			declared.push(prop);
 		}
 	}
@@ -156,21 +165,57 @@ fn ide_props(w: &mut W, name: &str, label: &str, sc: Option<&crate::script::Scri
 		("id", "v: impl ::std::convert::Into<::std::string::String>"),
 		("style", "v: impl ::std::convert::Into<::std::string::String>"),
 		("class_if", "c: &str, cond: bool"),
-		("attr", "k: impl ::std::convert::Into<::std::string::String>, v: impl ::std::convert::Into<::std::string::String>"),
+		(
+			"attr",
+			"k: impl ::std::convert::Into<::std::string::String>, v: impl ::std::convert::Into<::std::string::String>",
+		),
 		("spread", "r: ::bd_ui::props::Rest"),
 	] {
 		if !declared.iter().any(|d| d == n) {
 			w.raw(&format!("\tpub fn {n}(self, {sig}) -> Self {{ self }}\n"));
 		}
 	}
-	for ev in ["onclick", "onmousedown", "onmouseup", "onmousemove", "onmouseenter", "onmouseleave", "onkeydown", "onkeyup", "onfocus", "onblur", "onwheel", "oninput", "onchange"] {
+	for ev in [
+		"onclick",
+		"onmousedown",
+		"onmouseup",
+		"onmousemove",
+		"onmouseenter",
+		"onmouseleave",
+		"onkeydown",
+		"onkeyup",
+		"onfocus",
+		"onblur",
+		"onwheel",
+		"oninput",
+		"onchange",
+	] {
 		if !declared.iter().any(|d| d == ev) {
 			w.raw(&format!("\tpub fn {ev}(self, v: ::bd_ui::Callback<::bd_ui::Event>) -> Self {{ self }}\n"));
 		}
 	}
-	for a in ["placeholder", "title", "tabindex", "disabled", "role", "name", "type", "href", "alt", "autofocus", "readonly", "hidden", "value", "checked", "label"] {
+	for a in [
+		"placeholder",
+		"title",
+		"tabindex",
+		"disabled",
+		"role",
+		"name",
+		"type",
+		"href",
+		"alt",
+		"autofocus",
+		"readonly",
+		"hidden",
+		"value",
+		"checked",
+		"label",
+	] {
 		if !declared.iter().any(|d| d == a) {
-			w.raw(&format!("\tpub fn {}(self, v: impl ::std::fmt::Display) -> Self {{ self }}\n", raw_ident(a)));
+			w.raw(&format!(
+				"\tpub fn {}(self, v: impl ::std::fmt::Display) -> Self {{ self }}\n",
+				raw_ident(a)
+			));
 		}
 	}
 	w.raw("}\n");
@@ -224,7 +269,10 @@ fn node(w: &mut W, n: &Node) {
 				let mut owned: Vec<(String, Option<usize>)> = vec![];
 				let c = cond.code.trim_start();
 				let lead = cond.code.len() - c.len();
-				match c.strip_prefix("let ").and_then(|rest| crate::codegen::split_let(rest).map(|(p, e)| (rest, p, e))) {
+				match c
+					.strip_prefix("let ")
+					.and_then(|rest| crate::codegen::split_let(rest).map(|(p, e)| (rest, p, e)))
+				{
 					Some((rest, pat, expr)) => {
 						let rest_at = cond.at + lead + 4;
 						let pat_at = rest_at + rest.find(pat).unwrap_or(0);
@@ -237,7 +285,11 @@ fn node(w: &mut W, n: &Node) {
 						if let Ok(p) = syn::parse::Parser::parse_str(syn::Pat::parse_multi_with_leading_vert, pat) {
 							let mut names = vec![];
 							crate::script::pat_idents(&p, &mut names);
-							owned = names.into_iter().map(|n| (find_word(pat, &n).map(|i| pat_at + i), n)).map(|(at, n)| (n, at)).collect();
+							owned = names
+								.into_iter()
+								.map(|n| (find_word(pat, &n).map(|i| pat_at + i), n))
+								.map(|(at, n)| (n, at))
+								.collect();
 						}
 					}
 					None => {
@@ -267,15 +319,31 @@ fn node(w: &mut W, n: &Node) {
 			}
 			w.raw("\n");
 		}
-		Node::Each { iter, pattern, index, key, body, otherwise } => {
+		Node::Each {
+			iter,
+			pattern,
+			index,
+			key,
+			body,
+			otherwise,
+		} => {
 			let by_value = syn::parse_str::<syn::Expr>(&replace_runes(&iter.code))
-				.map(|e| matches!(e, syn::Expr::Range(_) | syn::Expr::MethodCall(_) | syn::Expr::Call(_) | syn::Expr::Macro(_) | syn::Expr::Array(_)))
+				.map(|e| {
+					matches!(
+						e,
+						syn::Expr::Range(_) | syn::Expr::MethodCall(_) | syn::Expr::Call(_) | syn::Expr::Macro(_) | syn::Expr::Array(_)
+					)
+				})
 				.unwrap_or(false);
 			// items are owned clones, as in the compiled component
 			w.raw("for (");
 			w.raw(index.as_deref().unwrap_or("_"));
 			w.raw(", __bd_item");
-			w.raw(if by_value { ") in ::std::iter::IntoIterator::into_iter(" } else { ") in ::std::iter::IntoIterator::into_iter(&(" });
+			w.raw(if by_value {
+				") in ::std::iter::IntoIterator::into_iter("
+			} else {
+				") in ::std::iter::IntoIterator::into_iter(&("
+			});
 			w.src(iter);
 			w.raw(if by_value { ").enumerate() {\nlet " } else { ")).enumerate() {\nlet " });
 			w.src(pattern);
@@ -318,7 +386,11 @@ fn node(w: &mut W, n: &Node) {
 		Node::Snippet { name, params, body } => {
 			// a real `Snippet`, so it can be passed as a prop
 			w.raw(&format!("let {name} = ::bd_ui::Snippet::new(|"));
-			if params.code.trim().is_empty() { w.raw("_: ()") } else { w.src(params) }
+			if params.code.trim().is_empty() {
+				w.raw("_: ()")
+			} else {
+				w.src(params)
+			}
 			w.raw("| {\n");
 			nodes(w, body);
 			w.raw("::bd_ui::El::fragment([])\n});\n");
@@ -329,21 +401,38 @@ fn node(w: &mut W, n: &Node) {
 			nodes(w, body);
 			w.raw("}\n");
 		}
-		Node::Await { future, pending, then, catch } => {
+		Node::Await {
+			future,
+			pending,
+			then,
+			catch,
+		} => {
 			w.raw("{\nlet __bd_future = ");
 			w.src(future);
 			w.raw(";\n");
 			nodes(w, pending);
 			if let Some((pat, body)) = then {
 				w.raw("{\nlet ");
-				if pat.code.trim().is_empty() { w.raw("_") } else { w.src(pat) }
-				w.raw(if catch.is_some() { " = __bd_await(__bd_future).unwrap();\n" } else { " = __bd_await(__bd_future);\n" });
+				if pat.code.trim().is_empty() {
+					w.raw("_")
+				} else {
+					w.src(pat)
+				}
+				w.raw(if catch.is_some() {
+					" = __bd_await(__bd_future).unwrap();\n"
+				} else {
+					" = __bd_await(__bd_future);\n"
+				});
 				nodes(w, body);
 				w.raw("}\n");
 			}
 			if let Some((pat, body)) = catch {
 				w.raw("{\nlet ");
-				if pat.code.trim().is_empty() { w.raw("_") } else { w.src(pat) }
+				if pat.code.trim().is_empty() {
+					w.raw("_")
+				} else {
+					w.src(pat)
+				}
 				w.raw(" = __bd_await_err(__bd_future);\n");
 				nodes(w, body);
 				w.raw("}\n");
@@ -381,7 +470,11 @@ fn component(w: &mut W, e: &Element) {
 		let plain = !setter.contains(':') && setter != "..." && !setter.contains('-');
 		let setter_out = |w: &mut W| {
 			w.raw(".");
-			if raw_ident(setter) == *setter { w.span(a.at, setter.len()) } else { w.raw(&raw_ident(setter)) }
+			if raw_ident(setter) == *setter {
+				w.span(a.at, setter.len())
+			} else {
+				w.raw(&raw_ident(setter))
+			}
 			w.raw("(");
 		};
 		match &a.value {
@@ -422,13 +515,17 @@ fn component(w: &mut W, e: &Element) {
 /// Offset of `word` as a whole identifier in `s`.
 fn find_word(s: &str, word: &str) -> Option<usize> {
 	let is_id = |c: char| c.is_alphanumeric() || c == '_';
-	s.match_indices(word).map(|(i, _)| i).find(|&i| {
-		!s[..i].chars().next_back().is_some_and(is_id) && !s[i + word.len()..].chars().next().is_some_and(is_id)
-	})
+	s.match_indices(word)
+		.map(|(i, _)| i)
+		.find(|&i| !s[..i].chars().next_back().is_some_and(is_id) && !s[i + word.len()..].chars().next().is_some_and(is_id))
 }
 
 fn raw_ident(n: &str) -> String {
-	if syn::parse_str::<syn::Ident>(n).is_ok() { n.to_owned() } else { format!("r#{n}") }
+	if syn::parse_str::<syn::Ident>(n).is_ok() {
+		n.to_owned()
+	} else {
+		format!("r#{n}")
+	}
 }
 
 /// Byte offsets → UTF-16 offsets (editors count UTF-16 code units).
@@ -454,7 +551,12 @@ fn to_utf16(file: &str, w: W) -> Shadow {
 			(s16, tc[c], ts[(s + len).min(file.len())] - s16)
 		})
 		.collect();
-	Shadow { code: w.out, map, props: vec![], rest: false }
+	Shadow {
+		code: w.out,
+		map,
+		props: vec![],
+		rest: false,
+	}
 }
 
 #[cfg(test)]
@@ -490,7 +592,13 @@ mod tests {
 			}
 			assert_eq!(left.replace("$state(", "_state("), right, "segment {a}->{b}");
 		}
-		for want in ["let Props { items, n, .. } = _props();", "let mut count = _state(0);", "__bd_on(|e| count += e.x as i32);", "for (i, __bd_item) in ::std::iter::IntoIterator::into_iter(&(items)).enumerate() {\nlet item = __bd_item.clone();", "if let Some(x) = &(items.first()) {\nlet x = x.clone();"] {
+		for want in [
+			"let Props { items, n, .. } = _props();",
+			"let mut count = _state(0);",
+			"__bd_on(|e| count += e.x as i32);",
+			"for (i, __bd_item) in ::std::iter::IntoIterator::into_iter(&(items)).enumerate() {\nlet item = __bd_item.clone();",
+			"if let Some(x) = &(items.first()) {\nlet x = x.clone();",
+		] {
 			assert!(s.code.contains(want), "missing {want:?} in\n{}", s.code);
 		}
 		// it's Rust
