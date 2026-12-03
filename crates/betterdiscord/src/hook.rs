@@ -245,6 +245,7 @@ std::arch::global_asm!(
 	"ldr x0, [sp, #0x48]",
 	"ldr x1, [sp, #0xe0]",
 	"ldr x2, [sp, #0x00]",
+	"mov x3, sp",
 	"bl _bd_around_post",
 	"ldp q8, q9, [sp, #0x130]",
 	"ldp q10, q11, [sp, #0x150]",
@@ -312,9 +313,40 @@ pub fn last_return() -> usize {
 	LAST_RETURN.with(|c| c.get())
 }
 
+/// In a post-callback of [`around`]: the original's float result (d0).
+pub fn return_f64() -> f64 {
+	let f = RET_FRAME.with(|c| c.get());
+	if f == 0 {
+		return 0.0;
+	}
+	unsafe { *((f + 0x60) as *const f64) }
+}
+
+/// In a post-callback of [`around`]: replace the float result (d0) the
+/// caller gets.
+pub fn set_return_f64(v: f64) {
+	let f = RET_FRAME.with(|c| c.get());
+	if f != 0 {
+		unsafe { *((f + 0x60) as *mut f64) = v };
+	}
+}
+
+thread_local! {
+	/// the saved-register frame of the post-callback running now
+	static RET_FRAME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[unsafe(no_mangle)]
-extern "C" fn bd_around_post(desc: *const AroundDesc, first_arg: usize, ret: usize) {
+extern "C" fn bd_around_post(desc: *const AroundDesc, first_arg: usize, ret: usize, frame: usize) {
 	LAST_RETURN.with(|c| c.set(ret));
+	let prev = RET_FRAME.with(|c| c.replace(frame));
+	struct Restore(usize);
+	impl Drop for Restore {
+		fn drop(&mut self) {
+			RET_FRAME.with(|c| c.set(self.0));
+		}
+	}
+	let _restore = Restore(prev);
 	let _ = std::panic::catch_unwind(|| unsafe {
 		let d = &*desc;
 		(d.post)(first_arg, d.user);

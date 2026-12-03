@@ -16,17 +16,21 @@
 <div class="pane">
 	{#if let Some((sel, count)) = &details.selector}
 		<text class="section">Unique selector</text>
+
 		<div class="selector-row">
 			<text class="selector">{sel}</text>
 			<IconButton icon={icon("copy")} onclick={move |_| session.copy(sel.clone())} />
 		</div>
+
 		{#if session.copied.get()}
 			<text class="note ok">Copied to the clipboard</text>
 		{/if}
+
 		{#if count != 1}
 			<text class="note warn">Matches {count} elements</text>
 		{/if}
 	{/if}
+
 	<text class="section">Element</text>
 	{#each details.css as (k, v)}
 		<Field name={k} value={v} mono />

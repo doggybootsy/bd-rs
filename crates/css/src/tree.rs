@@ -41,6 +41,11 @@ pub trait StyleNode: Copy + Debug {
 	fn tag(&self) -> &str;
 	fn id(&self) -> Option<&str>;
 	fn has_class(&self, class: &str) -> bool;
+	/// Every class, when the node can list them (rule matching then looks
+	/// up only these; `None`: it asks `has_class` for each class a rule needs).
+	fn class_list(&self) -> Option<&[String]> {
+		None
+	}
 	/// Generated attributes (`role`, `aria-*`, `view`, ...) **and** Discord's
 	/// original node styles by CSS property name (`display`, `padding-left`,
 	/// ...), formatted with [`crate::style_attr`]. Never BD's computed styles.

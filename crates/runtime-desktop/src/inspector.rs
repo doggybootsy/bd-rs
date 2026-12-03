@@ -234,9 +234,13 @@ fn handle(req: &Request, writer: &Arc<Mutex<TcpStream>>, started: Instant) -> Re
 			Err("elements.tree not implemented on this platform".into())
 		}
 		"gpui.tree" => {
-			// the next answer comes from a complete frame (no cached views)
+			// (`full`: the next answer comes from a complete frame, no cached
+			// views. Not on every refresh: a full frame redraws the whole
+			// window, which stutters)
 			#[cfg(target_os = "macos")]
-			crate::macos::gpuitree::request_full_frame();
+			if req.params.get("full").and_then(Value::as_bool) == Some(true) {
+				crate::macos::gpuitree::request_full_frame();
+			}
 			#[cfg(target_os = "macos")]
 			return Ok(json_of(&crate::macos::gpuitree::wire()));
 			#[cfg(not(target_os = "macos"))]
@@ -272,6 +276,16 @@ fn handle(req: &Request, writer: &Arc<Mutex<TcpStream>>, started: Instant) -> Re
 			{
 				let _ = (x, y);
 				Err("gpui.hit not implemented on this platform".into())
+			}
+		}
+		"gpui.style" => {
+			let key = req.params.get("key").and_then(Value::as_u64).unwrap_or(0);
+			#[cfg(target_os = "macos")]
+			return Ok(crate::macos::gpuitree::style_json(key));
+			#[cfg(not(target_os = "macos"))]
+			{
+				let _ = key;
+				Err("gpui.style not implemented on this platform".into())
 			}
 		}
 		"gpui.records" => {

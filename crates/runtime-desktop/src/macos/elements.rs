@@ -453,7 +453,25 @@ fn orig(i: usize) -> Option<extern "C" fn(Id, Sel, Id)> {
 	ORIG.get().map(|o| o[i]).filter(|&p| p != 0).map(|p| unsafe { std::mem::transmute(p) })
 }
 
+/// The pointer's place and button for CSS `:hover`/`:active` (see
+/// `paint::pointer_event`).
+fn report_pointer(view: Id, event: Id, pressed: Option<bool>) {
+	static DOWN: AtomicBool = AtomicBool::new(false);
+	if let Some(p) = pressed {
+		DOWN.store(p, Ordering::Relaxed);
+	}
+	let _ = std::panic::catch_unwind(|| unsafe {
+		let window: Id = msg!(view, "window"; -> Id);
+		if window.is_null() {
+			return;
+		}
+		let (x, y) = content_point(window, event);
+		super::paint::pointer_event(window as usize, x, y, DOWN.load(Ordering::Relaxed));
+	});
+}
+
 extern "C" fn mouse_moved(this: Id, cmd: Sel, event: Id) {
+	report_pointer(this, event, None);
 	if PICKING.load(Ordering::Relaxed) {
 		let _ = std::panic::catch_unwind(|| unsafe {
 			let h = hit(this, event);
@@ -476,7 +494,35 @@ extern "C" fn mouse_moved(this: Id, cmd: Sel, event: Id) {
 	}
 }
 
+static ORIG_EXTRA: OnceLock<[usize; 2]> = OnceLock::new(); // mouseExited, mouseDragged
+
+extern "C" fn mouse_exited(this: Id, cmd: Sel, event: Id) {
+	let _ = std::panic::catch_unwind(|| unsafe {
+		let window: Id = msg!(this, "window"; -> Id);
+		if !window.is_null() {
+			super::paint::pointer_left(window as usize);
+		}
+	});
+	if let Some(&p) = ORIG_EXTRA.get().map(|o| &o[0])
+		&& p != 0
+	{
+		let f: extern "C" fn(Id, Sel, Id) = unsafe { std::mem::transmute(p) };
+		f(this, cmd, event);
+	}
+}
+
+extern "C" fn mouse_dragged(this: Id, cmd: Sel, event: Id) {
+	report_pointer(this, event, None);
+	if let Some(&p) = ORIG_EXTRA.get().map(|o| &o[1])
+		&& p != 0
+	{
+		let f: extern "C" fn(Id, Sel, Id) = unsafe { std::mem::transmute(p) };
+		f(this, cmd, event);
+	}
+}
+
 extern "C" fn mouse_down(this: Id, cmd: Sel, event: Id) {
+	report_pointer(this, event, Some(true));
 	if PICKING.load(Ordering::Relaxed) {
 		let _ = std::panic::catch_unwind(|| unsafe {
 			if let Some((w, l)) = hit(this, event) {
@@ -495,6 +541,7 @@ extern "C" fn mouse_down(this: Id, cmd: Sel, event: Id) {
 }
 
 extern "C" fn mouse_up(this: Id, cmd: Sel, event: Id) {
+	report_pointer(this, event, Some(false));
 	if SWALLOW_UP.swap(false, Ordering::Relaxed) {
 		return;
 	}
@@ -556,14 +603,19 @@ pub fn install_picker(cls: objc::Class) {
 		let c = objc::swizzle(cls, "mouseUp:", mouse_up as Imp, "v24@0:8@16") as usize;
 		let d = objc::swizzle(cls, "keyDown:", key_down as Imp, "v24@0:8@16") as usize;
 		let _ = ORIG.set([a, b, c, d]);
+		// (CSS :hover ends when the pointer leaves; follows it while dragging)
+		let e = objc::swizzle(cls, "mouseExited:", mouse_exited as Imp, "v24@0:8@16") as usize;
+		let f = objc::swizzle(cls, "mouseDragged:", mouse_dragged as Imp, "v24@0:8@16") as usize;
+		let _ = ORIG_EXTRA.set([e, f]);
 	}
 	betterdiscord::status::set("inspector.picker", true, "GPUIView mouseMoved:/mouseDown:/mouseUp:/keyDown: swizzled");
 }
 
-/// Make every GPUI window lay out and draw everything again: widen each by
-/// a point and put it back. GPUI reuses a cached view only while its bounds
-/// and clip are the same, so this reaches views a refresh doesn't (a new
-/// stylesheet applies everywhere at once).
+/// Make every GPUI window lay everything out again: widen each by a point
+/// and put it back. Phoenix keeps components it rendered (and lists their
+/// rows) until their size changes, through GPUI's full frames too; used when
+/// what a stylesheet takes out of layout changes (rarely: at startup, on an
+/// edit of the sheet).
 pub fn nudge_window_sizes() {
 	objc::later_on_main(|| unsafe {
 		let mut nudged: Vec<(usize, CGRect)> = vec![];
@@ -579,7 +631,6 @@ pub fn nudge_window_sizes() {
 		if nudged.is_empty() {
 			return;
 		}
-		// back once a frame at the other size has been drawn
 		std::thread::spawn(move || {
 			std::thread::sleep(std::time::Duration::from_millis(120));
 			objc::later_on_main(move || {

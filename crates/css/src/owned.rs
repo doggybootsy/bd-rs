@@ -110,6 +110,9 @@ impl StyleNode for Node<'_> {
 	fn has_class(&self, class: &str) -> bool {
 		self.d().classes.iter().any(|c| c == class)
 	}
+	fn class_list(&self) -> Option<&[String]> {
+		Some(&self.d().classes)
+	}
 	fn attr(&self, name: &str) -> Option<&str> {
 		self.d().attr(name)
 	}

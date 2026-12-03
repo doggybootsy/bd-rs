@@ -32,14 +32,19 @@ impl ToCss for Atom {
 }
 impl PrecomputedHash for Atom {
 	fn precomputed_hash(&self) -> u32 {
-		// FNV-1a
-		let mut h: u32 = 0x811c_9dc5;
-		for b in self.0.bytes() {
-			h ^= b as u32;
-			h = h.wrapping_mul(0x0100_0193);
-		}
-		h
+		hash(&self.0)
 	}
+}
+
+/// The hash selectors use for names (FNV-1a): ancestors' tags, ids and
+/// classes go into the matching Bloom filter with it.
+pub fn hash(s: &str) -> u32 {
+	let mut h: u32 = 0x811c_9dc5;
+	for b in s.bytes() {
+		h ^= b as u32;
+		h = h.wrapping_mul(0x0100_0193);
+	}
+	h
 }
 
 /// Non tree-structural pseudo-classes we support.

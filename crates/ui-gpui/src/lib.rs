@@ -114,8 +114,13 @@ fn app_lifecycle(cx: &mut App, title: &str) {
 	cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
 	cx.on_action(|_: &CloseWindow, cx: &mut App| {
 		// the active window, or (app not frontmost) the last one opened
+		// (after this dispatch: the key event that triggered it is dispatched
+		// inside the window, which GPUI has out of its storage until then, so
+		// updating it now fails)
 		if let Some(w) = cx.active_window().or_else(|| cx.windows().last().copied()) {
-			let _ = w.update(cx, |_, window, _| window.remove_window());
+			cx.defer(move |cx| {
+				let _ = w.update(cx, |_, window, _| window.remove_window());
+			});
 		}
 	});
 	let (quit, close) = if cfg!(target_os = "macos") {
@@ -290,6 +295,9 @@ impl Render for Host {
 			.on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
 				let k = &e.keystroke;
 				let m = mods(&k.modifiers);
+				if trace() {
+					eprintln!("bd_ui_gpui: key {:?} char {:?} mods {:?}", k.key, k.key_char, k.modifiers);
+				}
 				let mut ui = this.ui.borrow_mut();
 				// the system clipboard for inputs (cmd on macOS, ctrl elsewhere)
 				let shortcut = if cfg!(target_os = "macos") { m.platform } else { m.ctrl };

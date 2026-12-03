@@ -107,3 +107,18 @@ fn tracked_views_become_classes() {
 	let (sel, n) = unique_selector(&t, btn);
 	assert_eq!((sel.as_str(), n), (r#"div.chat-toolbar.toolbar[role=button][aria-label="Inbox"]"#, 1));
 }
+
+#[test]
+fn has_child_id_matches_only_the_box_holding_it() {
+	use bd_css::owned::{NodeData, OwnedTree};
+	let mut t = OwnedTree::default();
+	let list = t.add(None, NodeData::new("div"));
+	for id in ["dm-nitro-row-anchor", "dm-shop-row-anchor"] {
+		let b = t.add(Some(list), NodeData::new("box"));
+		let mut a = NodeData::new("div");
+		a.id = Some(id.into());
+		t.add(Some(b), a);
+		t.add(Some(b), NodeData::new("div"));
+	}
+	assert_eq!(bd_css::query::count(&t, "box:has(> #dm-nitro-row-anchor)").unwrap(), 1);
+}

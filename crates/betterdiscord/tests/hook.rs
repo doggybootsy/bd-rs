@@ -262,3 +262,33 @@ fn a_function_can_be_hooked_twice() {
 	// the newest hook runs first, then chains to the earlier ones
 	assert_eq!(TWICE.load(Ordering::Relaxed), 111 + 1000 + 10 + 1 + 100 + 100);
 }
+
+std::arch::global_asm!(
+	".text",
+	".p2align 5",
+	".globl _bdt_double_it",
+	"_bdt_double_it:",
+	"fadd d0, d0, d0",
+	"nop",
+	"nop",
+	"nop",
+	"ret",
+);
+
+unsafe extern "C" {
+	fn bdt_double_it(x: f64) -> f64;
+}
+
+fn halve_result(_: usize, _: usize) {
+	// what it returned, replaced: the caller sees this one
+	hook::set_return_f64(hook::return_f64() + 0.5);
+}
+
+#[test]
+fn a_post_hook_can_change_a_float_result() {
+	let call = |x: f64| unsafe { std::hint::black_box(bdt_double_it as unsafe extern "C" fn(f64) -> f64)(x) };
+	assert_eq!(call(2.0), 4.0);
+	unsafe { hook::around(bdt_double_it as usize, None, halve_result, 0) }.unwrap();
+	assert_eq!(call(2.0), 4.5);
+	assert_eq!(call(10.0), 20.5);
+}

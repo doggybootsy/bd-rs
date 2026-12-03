@@ -35,10 +35,18 @@ pub fn start() {
 }
 
 extern "C" fn stop_at_exit() {
-	if let Ok(mut g) = HOST.try_lock() {
-		if let Some(h) = g.as_mut() {
-			h.stop_all();
+	// (on a thread of its own: by now this one's thread-locals are being torn
+	// down, and a plugin logging while it stops would abort the process,
+	// "quit unexpectedly")
+	let t = std::thread::Builder::new().name("bd-plugins-stop".into()).spawn(|| {
+		if let Ok(mut g) = HOST.try_lock() {
+			if let Some(h) = g.as_mut() {
+				h.stop_all();
+			}
 		}
+	});
+	if let Ok(t) = t {
+		let _ = t.join();
 	}
 }
 

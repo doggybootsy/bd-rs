@@ -14,10 +14,10 @@ use bd_css::{Origin, StyleEngine};
 use betterdiscord::hook;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// What a matched rule changes about an element's quad.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Overrides {
 	pub background: Option<[f32; 4]>,
 	pub border_color: Option<[f32; 4]>,
@@ -27,6 +27,56 @@ pub struct Overrides {
 	pub opacity: Option<f32>,
 	/// text colour (a rule set it here or on an ancestor)
 	pub color: Option<[f32; 4]>,
+	/// not drawn: `display: none` here or on an ancestor, or `visibility:
+	/// hidden`
+	pub hidden: bool,
+	/// `display: none` here or on an ancestor (everything inside goes too)
+	pub gone: bool,
+	/// sizes, margins, padding, gaps a rule set (they go into the layout)
+	pub layout: Option<LayoutBox>,
+	/// font size (px) and weight a rule set here or on an ancestor
+	pub font: Option<FontSet>,
+}
+
+/// A text's font from the stylesheet (None: Phoenix's own).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FontSet {
+	pub size: Option<f32>,
+	pub weight: Option<f32>,
+	/// the first named family (not a generic one), up to 23 bytes
+	pub family: Option<([u8; 23], u8)>,
+}
+
+/// A length for GPUI's layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Len {
+	Px(f32),
+	/// a percentage, 0..1
+	Frac(f32),
+	Auto,
+}
+
+/// The lengths a rule set on an element (None: not set, GPUI's own stays).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayoutBox {
+	pub size: [Option<Len>; 2],
+	pub min: [Option<Len>; 2],
+	pub max: [Option<Len>; 2],
+	/// top, right, bottom, left
+	pub margin: [Option<Len>; 4],
+	pub padding: [Option<Len>; 4],
+	/// column, row
+	pub gap: [Option<Len>; 2],
+	/// GPUI's `Display`: Block 0, Flex 1, Grid 2 (`none` goes out of flow
+	/// instead, see `take_out_of_flow`)
+	pub display: Option<u8>,
+	/// Taffy's variant: Row 0, Column 1, RowReverse 2, ColumnReverse 3
+	pub direction: Option<u8>,
+	/// align-items, align-self, align-content, justify-content: Taffy's
+	/// variant, 0xff none (`normal`, `auto`)
+	pub align: [Option<u8>; 4],
+	pub grow: Option<f32>,
+	pub shrink: Option<f32>,
 }
 
 /// One GPUI window's styles: its element tree (as built when the frame
@@ -41,11 +91,26 @@ struct WinStyles {
 	revision: u64,
 	/// the draw they were indexed in (slots are only valid there)
 	draw: u64,
+	/// the latest index redrew because its tree took a new shape
+	reshaped_redraw: bool,
+	/// nodes the pointer is over (`:hover`, and `:active` while pressed), with
+	/// the state bits set on them
+	pointed: Vec<(usize, u32)>,
 	owned: bd_css::owned::OwnedTree,
 	/// arena slot of an element laid out this frame → node index
 	slot_idx: HashMap<usize, usize>,
 	/// per node: kept from an earlier frame (not laid out in the latest)
 	reused: Vec<bool>,
+	/// per node: its layout node's signature (0: none)
+	sigs: Vec<u64>,
+	/// per node: its text and where it is (`gpuitree::text_key`)
+	texts: Vec<Option<u64>>,
+	/// text keys of nodes laid out in earlier frames, by node key
+	text_keys: HashMap<u64, u64>,
+	/// per node: the entity of the view it's in (see `gpuitree::view_entity_of`)
+	entities: Vec<Option<u64>>,
+	/// the same for nodes laid out in earlier frames, by node key
+	entity_keys: HashMap<u64, u64>,
 	/// node bounds (logical px)
 	bounds: Vec<Option<[f32; 4]>>,
 	styles: Vec<Option<bd_css::ComputedStyle>>,
@@ -193,6 +258,9 @@ pub fn load_saved_sheet() {
 	match std::fs::read_to_string(&p) {
 		Ok(css) if !css.trim().is_empty() => {
 			let errs = apply_sheet(&css);
+			if let Ok(mut l) = LAST_SHEET.lock() {
+				*l = Some((css.clone(), errs.clone()));
+			}
 			tracing::info!(target: "bd::css", path = %p.display(), bytes = css.len(), errors = errs.len(), "custom.css applied");
 		}
 		_ => {}
@@ -202,11 +270,26 @@ pub fn load_saved_sheet() {
 /// Use `css` as the stylesheet (empty: none) and keep it for the next
 /// launch. Returns parse errors as text.
 pub fn set_sheet(css: &str) -> Vec<String> {
+	// (the same sheet again, e.g. the inspector reconnecting: nothing to
+	// redo; starting styles over redraws the whole window)
+	if let Ok(l) = LAST_SHEET.lock()
+		&& let Some((text, errs)) = l.as_ref()
+		&& text == css
+	{
+		return errs.clone();
+	}
 	if let Some(p) = saved_css_path() {
 		let _ = std::fs::write(&p, css);
 	}
-	apply_sheet(css)
+	let errs = apply_sheet(css);
+	if let Ok(mut l) = LAST_SHEET.lock() {
+		*l = Some((css.to_owned(), errs.clone()));
+	}
+	errs
 }
+
+/// The sheet applied now, and its errors
+static LAST_SHEET: Mutex<Option<(String, Vec<String>)>> = Mutex::new(None);
 
 fn apply_sheet(css: &str) -> Vec<String> {
 	let mut errs = vec![];
@@ -220,8 +303,40 @@ fn apply_sheet(css: &str) -> Vec<String> {
 		// styles need the element tree
 		super::gpuitree::set_active(true);
 	}
+	// (pointer states only matter to a sheet that uses them)
+	SHEET_POINTER.store([":hover", ":active", ":focus"].iter().any(|p| css.contains(p)), Ordering::Relaxed);
+	// (a sheet that styles every element as before, e.g. while a rule is
+	// being typed or a comment written: nothing to redraw)
+	// (worked out on copies of the trees: painting finds the locks free)
+	let trees: Vec<bd_css::owned::OwnedTree> = STYLES
+		.lock()
+		.ok()
+		.and_then(|g| {
+			g.as_ref()
+				.map(|ws| ws.values().filter(|w| w.owned.len() > 0).map(|w| w.owned.clone()).collect())
+		})
+		.unwrap_or_default();
+	let old_sheet = LAST_SHEET.lock().ok().and_then(|l| l.as_ref().map(|(t, _)| t.clone()));
+	let unchanged = match (old_sheet, engine.as_ref()) {
+		(Some(old_css), Some(new)) if !trees.is_empty() && !old_css.trim().is_empty() => {
+			let mut old = StyleEngine::new();
+			old.add_sheet(Origin::Custom, "inspector.css", &old_css);
+			trees.into_iter().all(|t| {
+				let mut w = WinStyles {
+					owned: t,
+					..Default::default()
+				};
+				w.all_under(&old) == w.all_under(new)
+			})
+		}
+		_ => false,
+	};
 	if let Ok(mut g) = ENGINE.lock() {
 		*g = engine;
+	}
+	if unchanged {
+		SHEETS_UNCHANGED.fetch_add(1, Ordering::Relaxed);
+		return errs;
 	}
 	if let Ok(mut g) = STYLES.lock() {
 		*g = None;
@@ -233,14 +348,17 @@ fn apply_sheet(css: &str) -> Vec<String> {
 		*g = None;
 	}
 	GENERATION.fetch_add(1, Ordering::Relaxed);
-	// repaint everything now with the new rules: a full frame, and a size
-	// change so views GPUI would replay from cache lay out and draw again
+	// repaint everything now with the new rules: a full frame (GPUI's
+	// refresh: views it would replay from cache draw again). (Not a window
+	// resize: that lays the whole window out twice, on every keystroke in
+	// the CSS tab)
 	super::gpuitree::nudge_redraw();
-	super::elements::nudge_window_sizes();
 	errs
 }
 
 static SHAPE_KEPT: AtomicU64 = AtomicU64::new(0);
+/// new sheets that styled every element as the one before (no redraw)
+static SHEETS_UNCHANGED: AtomicU64 = AtomicU64::new(0);
 
 /// What styles depend on, hashed: every node's place in the tree and names
 /// (not its bounds or arena address).
@@ -262,6 +380,171 @@ fn shape_of(root: &bd_css::live::Node) -> u64 {
 	let mut h = std::collections::hash_map::DefaultHasher::new();
 	walk(root, &mut h);
 	h.finish()
+}
+
+/// A stylesheet uses `:hover`, `:active` or `:focus`.
+static SHEET_POINTER: AtomicBool = AtomicBool::new(false);
+/// Where the pointer is: (NSWindow, content point (top-left origin), a
+/// button held)
+static POINTER: Mutex<Option<(usize, f32, f32, bool)>> = Mutex::new(None);
+
+/// The pointer moved, or a button went down or up, in an NSWindow: nodes it
+/// is over take `:hover` (and `:active` while pressed); the windows whose
+/// styles that changes draw again.
+pub fn pointer_event(ns_window: usize, x: f32, y: f32, pressed: bool) {
+	if !SHEET_POINTER.load(Ordering::Relaxed) {
+		return;
+	}
+	if let Ok(mut p) = POINTER.lock() {
+		*p = Some((ns_window, x, y, pressed));
+	}
+	pointer_event_again();
+}
+
+/// The pointer left an NSWindow: nothing there is hovered any more.
+pub fn pointer_left(ns_window: usize) {
+	let left = POINTER.lock().is_ok_and(|mut p| {
+		let here = p.is_some_and(|(ns, ..)| ns == ns_window);
+		if here {
+			*p = None;
+		}
+		here
+	});
+	if left {
+		pointer_event_again();
+	}
+}
+
+/// Restyle every window whose pointed nodes changed (the pointer as it is).
+fn pointer_event_again() {
+	let Ok(engine) = ENGINE.lock() else { return };
+	let Some(engine) = engine.as_ref() else { return };
+	let Ok(mut g) = STYLES.lock() else { return };
+	let mut full = false;
+	for (&window, w) in g.get_or_insert_with(HashMap::new).iter_mut() {
+		let flipped = point(window, w);
+		if flipped.is_empty() {
+			continue;
+		}
+		restyle(window, w, engine, &flipped);
+		// only the views the changed nodes are in draw again (the rest
+		// replay from cache); a full frame when one isn't known
+		let mut ents: Vec<u64> = vec![];
+		let mut known = true;
+		for &i in &flipped {
+			match w.entities.get(i).copied().flatten() {
+				Some(e) => ents.push(e),
+				None => known = false,
+			}
+		}
+		ents.sort_unstable();
+		ents.dedup();
+		if !known || !super::gpuitree::invalidate_views(window, &ents) {
+			full = true;
+			let unknown = flipped.iter().filter(|&&i| w.entities.get(i).copied().flatten().is_none()).count();
+			betterdiscord::status::set(
+				"css.pointer_redraw",
+				true,
+				format!(
+					"full frame: {} of {} changed nodes in a view of unknown entity ({} known views)",
+					unknown,
+					flipped.len(),
+					ents.len()
+				),
+			);
+		}
+	}
+	if full {
+		super::gpuitree::nudge_redraw();
+	}
+}
+
+/// Put `:hover`/`:active` on the nodes of `window` the pointer is over (all
+/// of them, ancestors included, as in a browser). The nodes whose state
+/// changed (empty: none).
+fn point(window: usize, w: &mut WinStyles) -> Vec<usize> {
+	use bd_css::ElementState as S;
+	if !SHEET_POINTER.load(Ordering::Relaxed) && w.pointed.is_empty() {
+		return vec![];
+	}
+	let p = POINTER.lock().ok().and_then(|p| *p);
+	let here = p.filter(|&(ns, ..)| super::gpui::ns_window_for(window) == Some(ns));
+	let mut now: Vec<(usize, u32)> = vec![];
+	if let Some((_, x, y, pressed)) = here.filter(|_| SHEET_POINTER.load(Ordering::Relaxed)) {
+		let bits = S::HOVER | if pressed { S::ACTIVE } else { 0 };
+		for (i, b) in w.bounds.iter().enumerate() {
+			if let Some(b) = b
+				&& x >= b[0]
+				&& y >= b[1]
+				&& x < b[0] + b[2]
+				&& y < b[1] + b[3]
+				&& i < w.owned.len()
+			{
+				now.push((i, bits));
+			}
+		}
+	}
+	if now == w.pointed {
+		return vec![];
+	}
+	// (entered, left, or pressed/released over)
+	let old: HashMap<usize, u32> = w.pointed.iter().copied().collect();
+	let new: HashMap<usize, u32> = now.iter().copied().collect();
+	let flipped: Vec<usize> = old
+		.keys()
+		.chain(new.keys())
+		.copied()
+		.filter(|i| old.get(i) != new.get(i))
+		.collect::<std::collections::BTreeSet<_>>()
+		.into_iter()
+		.collect();
+	for &(i, bits) in &w.pointed {
+		if let Some(n) = w.owned.nodes.get_mut(i) {
+			n.state &= !bits;
+		}
+	}
+	for &(i, bits) in &now {
+		if let Some(n) = w.owned.nodes.get_mut(i) {
+			n.state |= bits;
+		}
+	}
+	w.pointed = now;
+	flipped
+}
+
+/// nodes restyled for the pointer (diagnostics)
+static RESTYLED: AtomicU64 = AtomicU64::new(0);
+
+/// A restyle for the pointer is under way (see `index_gone`).
+static POINTER_RESTYLE: AtomicBool = AtomicBool::new(false);
+
+/// Styles worked out again for `w` after the state of `flipped` changed:
+/// those nodes and what's inside them (a `:hover` rule reaches only them and
+/// their descendants), or everything when a rule uses `+`/`~`.
+fn restyle(window: usize, w: &mut WinStyles, engine: &StyleEngine, flipped: &[usize]) {
+	POINTER_RESTYLE.store(true, Ordering::Relaxed);
+	let n = w.owned.len();
+	if engine.has_sibling_selectors() || w.styles.len() != n {
+		w.styles = vec![None; n];
+		w.over = vec![None; n];
+		w.color_set = vec![None; n];
+	} else {
+		let mut stack: Vec<usize> = flipped.to_vec();
+		while let Some(i) = stack.pop() {
+			if i >= n {
+				continue;
+			}
+			w.styles[i] = None;
+			w.over[i] = None;
+			w.color_set[i] = None;
+			stack.extend(w.owned.nodes[i].children());
+		}
+		RESTYLED.fetch_add(flipped.len() as u64, Ordering::Relaxed);
+	}
+	w.styled_boxes = None;
+	w.colored = None;
+	index_gone(window, w, engine);
+	POINTER_RESTYLE.store(false, Ordering::Relaxed);
 }
 
 /// The window's tree was (re)built: index it for this frame's painting.
@@ -296,18 +579,57 @@ pub fn after_frame(window: usize, tree: &bd_css::live::LiveTree) {
 	w.generation = generation;
 	if !same_shape {
 		w.owned = tree.to_owned_tree();
+		w.pointed.clear();
 	}
+	// (a new shape: this frame painted with the index of the one before;
+	// draw once more, now that the index fits, or a window that then stays
+	// idle keeps elements styled as the old tree had them. Never twice
+	// running: a tree reshaped every frame draws anyway)
+	let reshaped = !same_shape && !w.reshaped_redraw;
+	if reshaped {
+		super::gpuitree::nudge_redraw();
+	}
+	w.reshaped_redraw = reshaped;
 	let n = w.owned.len();
 	w.slot_idx.clear();
 	w.by_bounds.clear();
 	w.by_column.clear();
 	w.bounds = Vec::with_capacity(n);
 	w.reused = Vec::with_capacity(n);
+	w.sigs = Vec::with_capacity(n);
+	w.texts = Vec::with_capacity(n);
+	w.entities = Vec::with_capacity(n);
 	// same pre-order walk as `to_owned_tree`
 	fn walk(nd: &bd_css::live::Node, w: &mut WinStyles) {
 		let i = w.bounds.len();
 		w.bounds.push(nd.bounds.filter(|b| b[2] > 0.0 && b[3] > 0.0));
 		w.reused.push(nd.reused);
+		w.sigs.push(nd.layout_sig);
+		// (its key as laid out: this frame's, or remembered from the frame
+		// that laid it out)
+		let key = nd.text.as_ref().and_then(|_| {
+			let k = (nd.slot != 0 && !nd.reused)
+				.then(|| super::gpuitree::text_key_of(nd.slot))
+				.flatten()
+				.or_else(|| w.text_keys.get(&nd.key).copied())?;
+			if w.text_keys.len() > 20_000 {
+				w.text_keys.clear();
+			}
+			w.text_keys.insert(nd.key, k);
+			Some(k)
+		});
+		w.texts.push(key);
+		let ent = (nd.slot != 0 && !nd.reused)
+			.then(|| super::gpuitree::view_entity_of(nd.slot))
+			.flatten()
+			.or_else(|| w.entity_keys.get(&nd.key).copied());
+		if let Some(e) = ent {
+			if w.entity_keys.len() > 50_000 {
+				w.entity_keys.clear();
+			}
+			w.entity_keys.insert(nd.key, e);
+		}
+		w.entities.push(ent);
 		if nd.slot != 0 {
 			// elements laid out this frame win an address; kept ones (cached
 			// views, lists that keep their items) still paint from theirs
@@ -322,6 +644,22 @@ pub fn after_frame(window: usize, tree: &bd_css::live::LiveTree) {
 		}
 	}
 	walk(tree.root(), w);
+	// (layout boxes aren't elements: a node with no view of its own takes
+	// its children's, else its parent's)
+	if w.entities.len() == w.owned.len() {
+		for i in (0..w.entities.len()).rev() {
+			if w.entities[i].is_none() {
+				w.entities[i] = w.owned.nodes[i].children().iter().find_map(|&c| w.entities.get(c).copied().flatten());
+			}
+		}
+		for i in 0..w.entities.len() {
+			if w.entities[i].is_none()
+				&& let Some(p) = w.owned.nodes[i].parent()
+			{
+				w.entities[i] = w.entities[p];
+			}
+		}
+	}
 	for (i, b) in w.bounds.iter().enumerate() {
 		if let Some(b) = b {
 			w.by_bounds.entry(b.map(|v| (v * 4.0).round() as i32)).or_default().push(i);
@@ -332,7 +670,9 @@ pub fn after_frame(window: usize, tree: &bd_css::live::LiveTree) {
 		}
 	}
 	INDEXED.store(w.slot_idx.len() as u64, Ordering::Relaxed);
-	if same_shape {
+	// (the pointer over other nodes now: their styles change)
+	let pointed = !point(window, w).is_empty();
+	if same_shape && !pointed {
 		SHAPE_KEPT.fetch_add(1, Ordering::Relaxed);
 		return;
 	}
@@ -340,6 +680,11 @@ pub fn after_frame(window: usize, tree: &bd_css::live::LiveTree) {
 	w.over = vec![None; n];
 	w.color_set = vec![None; n];
 	w.styled_boxes = None;
+	if let Ok(engine) = ENGINE.try_lock()
+		&& let Some(engine) = engine.as_ref()
+	{
+		index_gone(window, w, engine);
+	}
 	w.colored = None;
 }
 
@@ -379,6 +724,20 @@ impl WinStyles {
 	}
 
 	/// Node `i`'s overrides (its ancestors' cascade first, memoised).
+	/// Every node's style under `engine`, worked out apart from what is
+	/// remembered for the current one (which stays as it was).
+	fn all_under(&mut self, engine: &StyleEngine) -> Vec<Overrides> {
+		let n = self.owned.len();
+		let keep = (
+			std::mem::replace(&mut self.styles, vec![None; n]),
+			std::mem::replace(&mut self.over, vec![None; n]),
+			std::mem::replace(&mut self.color_set, vec![None; n]),
+		);
+		let all = (0..n).map(|i| self.resolve(engine, i)).collect();
+		(self.styles, self.over, self.color_set) = keep;
+		all
+	}
+
 	fn resolve(&mut self, engine: &StyleEngine, i: usize) -> Overrides {
 		if let Some(o) = self.over.get(i).copied().flatten() {
 			return o;
@@ -448,11 +807,172 @@ impl WinStyles {
 				_ => None,
 			},
 			color: text,
+			hidden: false,
+			gone: false,
+			layout: lengths_set(&s, &ctx),
+			font: {
+				let f = FontSet {
+					size: match s.get(P::FontSize) {
+						Some(Value::Length(l)) => Some(l.resolve(&ctx).px).filter(|v| *v > 0.0 && *v < 400.0),
+						_ => None,
+					},
+					weight: match s.get(P::FontWeight) {
+						Some(Value::Number(n)) if (1.0..=1000.0).contains(n) => Some(*n),
+						_ => None,
+					},
+					family: match s.get(P::FontFamily) {
+						Some(Value::FontFamily(fams)) => fams
+							.iter()
+							.find(|f| {
+								!matches!(
+									f.to_ascii_lowercase().as_str(),
+									"serif"
+										| "sans-serif"
+										| "monospace"
+										| "cursive"
+										| "fantasy"
+										| "system-ui"
+										| "ui-sans-serif"
+										| "ui-serif"
+										| "ui-monospace"
+										| "inherit"
+								) && !f.is_empty()
+									&& f.len() <= 23
+							})
+							.map(|f| {
+								let mut b = [0u8; 23];
+								b[..f.len()].copy_from_slice(f.as_bytes());
+								(b, f.len() as u8)
+							}),
+						_ => None,
+					},
+				};
+				(f != FontSet::default()).then_some(f)
+			},
+		};
+		// (`display: none` takes everything inside with it, boxes that draw
+		// nothing themselves included; `visibility` is inherited already)
+		let gone = matches!(s.get(P::Display), Some(Value::Keyword("none"))) || pi.and_then(|p| self.over[p]).is_some_and(|p| p.gone);
+		let invisible = matches!(s.get(P::Visibility), Some(Value::Keyword("hidden" | "collapse")));
+		let o = Overrides {
+			hidden: gone || invisible,
+			gone,
+			..o
 		};
 		self.color_set[i] = text;
 		self.over[i] = Some(o);
 		self.styles[i] = Some(s);
 	}
+}
+
+/// Taffy's `AlignItems` (Start, End, FlexStart, FlexEnd, Center, Baseline,
+/// Stretch); 0xff: none (`normal`, `auto`).
+fn align_items(v: Option<&Value>) -> Option<u8> {
+	match v? {
+		Value::Auto => Some(0xff),
+		Value::Keyword(k) => Some(match *k {
+			"normal" => 0xff,
+			"start" => 0,
+			"end" => 1,
+			"flex-start" => 2,
+			"flex-end" => 3,
+			"center" => 4,
+			"baseline" => 5,
+			"stretch" => 6,
+			_ => return None,
+		}),
+		_ => None,
+	}
+}
+
+/// Taffy's `AlignContent`/`JustifyContent` (Start, End, FlexStart, FlexEnd,
+/// Center, Stretch, SpaceBetween, SpaceEvenly, SpaceAround); 0xff: none.
+fn align_content(v: Option<&Value>) -> Option<u8> {
+	match v? {
+		Value::Keyword(k) => Some(match *k {
+			"normal" => 0xff,
+			"start" | "left" => 0,
+			"end" | "right" => 1,
+			"flex-start" => 2,
+			"flex-end" => 3,
+			"center" => 4,
+			"stretch" => 5,
+			"space-between" => 6,
+			"space-evenly" => 7,
+			"space-around" => 8,
+			_ => return None,
+		}),
+		_ => None,
+	}
+}
+
+fn number(v: Option<&Value>) -> Option<f32> {
+	match v? {
+		Value::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n),
+		_ => None,
+	}
+}
+
+/// The lengths `s` sets, for the layout (percentages of the parent; a mix of
+/// both, e.g. a `calc`, is left out).
+fn lengths_set(s: &bd_css::ComputedStyle, ctx: &bd_css::values::LengthCtx) -> Option<LayoutBox> {
+	let len = |p: P| -> Option<Len> {
+		match s.get(p)? {
+			Value::Length(l) => {
+				let r = l.resolve(ctx);
+				match (r.px != 0.0, r.percent != 0.0) {
+					(_, false) => Some(Len::Px(r.px)),
+					(false, true) => Some(Len::Frac(r.percent / 100.0)),
+					(true, true) => None,
+				}
+			}
+			Value::Auto | Value::None => Some(Len::Auto),
+			_ => None,
+		}
+	};
+	// (padding and gaps have no `auto`)
+	let definite = |p: P| len(p).filter(|l| *l != Len::Auto);
+	let b = LayoutBox {
+		size: [len(P::Width), len(P::Height)],
+		min: [len(P::MinWidth), len(P::MinHeight)],
+		max: [len(P::MaxWidth), len(P::MaxHeight)],
+		margin: [len(P::MarginTop), len(P::MarginRight), len(P::MarginBottom), len(P::MarginLeft)],
+		padding: [
+			definite(P::PaddingTop),
+			definite(P::PaddingRight),
+			definite(P::PaddingBottom),
+			definite(P::PaddingLeft),
+		],
+		gap: [definite(P::ColumnGap), definite(P::RowGap)],
+		display: match s.get(P::Display) {
+			Some(Value::Keyword(k)) => match *k {
+				"block" => Some(0),
+				"flex" => Some(1),
+				"grid" => Some(2),
+				_ => None,
+			},
+			_ => None,
+		},
+		direction: match s.get(P::FlexDirection) {
+			Some(Value::Keyword(k)) => match *k {
+				"row" => Some(0),
+				"column" => Some(1),
+				"row-reverse" => Some(2),
+				"column-reverse" => Some(3),
+				_ => None,
+			},
+			_ => None,
+		},
+		align: [
+			align_items(s.get(P::AlignItems)),
+			align_items(s.get(P::AlignSelf)),
+			align_content(s.get(P::AlignContent)),
+			align_content(s.get(P::JustifyContent)),
+		],
+		grow: number(s.get(P::FlexGrow)),
+		shrink: number(s.get(P::FlexShrink)),
+	};
+	(b != LayoutBox::default()).then_some(b)
 }
 
 fn intersect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
@@ -578,8 +1098,14 @@ pub fn element_group(name: &str) {
 			return;
 		};
 		let slot = top.slot;
+		let at = top.painted_at;
 		let _ = with_styles(|w, _| {
-			if let Some(&i) = w.slot_idx.get(&slot)
+			// (the node at its address, if that is still this element: its box)
+			let same = |i: usize| match (w.bounds[i], at) {
+				(Some(nb), Some(b)) => (0..4).all(|k| (nb[k] - b[k]).abs() < 1.0),
+				_ => !w.reused[i],
+			};
+			if let Some(&i) = w.slot_idx.get(&slot).filter(|&&i| same(i))
 				&& !w.owned.nodes[i].classes.iter().any(|c| c == name)
 			{
 				w.owned.nodes[i].classes.push(name.to_owned());
@@ -712,7 +1238,15 @@ fn resolve_painting_inner(p: &mut Painting, taken: &[usize]) {
 						.filter(|&i| exact(i) && keep(i))
 						.find(|&i| !c.iter().any(|&j| j != i && exact(j) && keep(j) && inside(&w.owned, i, j)))
 				};
+				// (and of those, one not hidden: a row moved up into a hidden
+				// row's old place is that row, not the hidden one)
+				let shown = |i: usize| !w.over.get(i).copied().flatten().is_some_and(|o| o.gone);
 				let pick = |c: Vec<usize>| {
+					let c: Vec<usize> = if c.iter().any(|&i| shown(i)) {
+						c.into_iter().filter(|&i| shown(i)).collect()
+					} else {
+						c
+					};
 					c.iter()
 						.copied()
 						.find(|&i| fits(i))
@@ -723,6 +1257,11 @@ fn resolve_painting_inner(p: &mut Painting, taken: &[usize]) {
 					// (painting on its own, the root of what is drawn: of nodes
 					// of its box that aren't its kind, the outermost)
 					let c: Vec<usize> = list.iter().filter(free).copied().collect();
+					let c: Vec<usize> = if c.iter().any(|&i| shown(i)) {
+						c.into_iter().filter(|&i| shown(i)).collect()
+					} else {
+						c
+					};
 					c.iter()
 						.copied()
 						.find(|&i| fits(i))
@@ -778,7 +1317,34 @@ fn resolve_painting_inner(p: &mut Painting, taken: &[usize]) {
 		let d = with_styles(|w, _| {
 			r.as_ref().map(|&(i, _, _)| i).or_else(|| w.slot_idx.get(&slot).copied()).map(|i| {
 				let n = &w.owned.nodes[i];
-				format!("{}.{} {:?}", n.tag, n.classes.join("."), w.bounds[i].map(|b| b.map(|v| v as i32)))
+				let mut chain = vec![];
+				let mut at = i;
+				for _ in 0..4 {
+					let Some(pi) = w.owned.nodes[at].parent() else { break };
+					let pn = &w.owned.nodes[pi];
+					chain.push(format!(
+						"{}#{}{:?}",
+						pn.tag,
+						pn.id.clone().unwrap_or_default(),
+						w.bounds[pi].map(|b| [b[0] as i32, b[1] as i32])
+					));
+					at = pi;
+				}
+				let kids: Vec<String> = w.owned.nodes[i]
+					.children()
+					.iter()
+					.map(|&c| format!("{}#{}", w.owned.nodes[c].tag, w.owned.nodes[c].id.clone().unwrap_or_default()))
+					.collect();
+				let own_display = w.styles[i].as_ref().and_then(|st| st.get(P::Display).cloned());
+				let pg = n.parent().and_then(|p| w.over[p]).map(|o| o.gone);
+				format!(
+					"{}.{} {:?} kids[{}] < {} display={own_display:?} parent_gone={pg:?} idx={i}",
+					n.tag,
+					n.classes.join("."),
+					w.bounds[i].map(|b| b.map(|v| v as i32)),
+					kids.join(","),
+					chain.join(" < ")
+				)
 			})
 		})
 		.flatten()
@@ -787,9 +1353,11 @@ fn resolve_painting_inner(p: &mut Painting, taken: &[usize]) {
 			// (only misses)
 		} else if let Ok(mut l) = PAINTS.try_lock() {
 			l.push(format!(
-				"{slot:#x} {hint:?} at {:?} -> {} {d}",
+				"{slot:#x} {hint:?} at {:?} -> {} {d}{}{}",
 				at.map(|b| b.map(|v| v as i32)),
-				if r.is_some() { "FOUND" } else { "missing" }
+				if r.is_some() { "FOUND" } else { "missing" },
+				if r.as_ref().is_some_and(|x| x.1.hidden) { " HIDDEN" } else { "" },
+				if kept.is_some_and(|k| k.hidden) { " kept-hidden" } else { "" }
 			));
 			if l.len() > 40 {
 				l.remove(0);
@@ -922,16 +1490,27 @@ fn fullest_of_box(b: [f32; 4], hint: Option<&'static str>, found: Option<(&[Stri
 	let m = g.get_or_insert_with(HashMap::new);
 	let known = m.get(&key);
 	match (found, known) {
-		(None, Some((_, ko))) => Some(*ko),
+		// (what it looks like only: whether it is hidden comes from what it is
+		// found as, never from memory)
+		(None, Some((_, ko))) => Some(Overrides {
+			hidden: false,
+			gone: false,
+			..*ko
+		}),
 		(None, None) => None,
 		(Some((classes, stale, o)), known) => {
 			if let Some((kc, ko)) = known
+				&& !classes.is_empty()
 				&& ((kc.len() > classes.len() && classes.iter().all(|c| kc.contains(c)))
 					// (a node kept from an earlier frame, while this element was
 					// found as another lately: that one)
 					|| (stale && kc.as_slice() != classes))
 			{
-				return Some(*ko);
+				return Some(Overrides {
+					hidden: o.hidden,
+					gone: o.gone,
+					..*ko
+				});
 			}
 			if stale {
 				return Some(o);
@@ -1251,9 +1830,11 @@ fn style_computed_inner(out: usize, inter: usize, hitbox: usize) {
 				..s[top].o
 			});
 		}
+		// (the box's look comes with its background: its corners too)
 		let o = Overrides {
 			background: s[at].o.background,
 			opacity: s[at].o.opacity,
+			radius: s[at].o.radius.or(s[top].o.radius),
 			..s[top].o
 		};
 		if o.background.is_some() {
@@ -1350,6 +1931,33 @@ fn style_computed_inner(out: usize, inter: usize, hitbox: usize) {
 		}
 	}
 	let Some(o) = o else { return };
+	// hidden: GPUI's `visibility` = Hidden (it then draws neither the element
+	// nor anything inside it)
+	if o.hidden {
+		let voff = STYLE_VISIBILITY_OFF.load(Ordering::Relaxed);
+		let mut cur = [0u8; 1];
+		if voff != usize::MAX && hook::safe_read(out + voff, &mut cur) && cur[0] <= 1 {
+			unsafe { *((out + voff) as *mut u8) = 1 };
+			HIDDEN_WRITES.fetch_add(1, Ordering::Relaxed);
+		}
+		return;
+	}
+	// corners: GPUI's `Corners<AbsoluteLength>`, each (Pixels tag 0, px)
+	if let Some(r) = o.radius {
+		let roff = STYLE_RADIUS_OFF.load(Ordering::Relaxed);
+		if roff != usize::MAX {
+			let mut c = [0u8; 32];
+			for k in 0..4 {
+				c[k * 8..k * 8 + 4].copy_from_slice(&0u32.to_le_bytes());
+				c[k * 8 + 4..k * 8 + 8].copy_from_slice(&r[k].to_le_bytes());
+			}
+			unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), (out + roff) as *mut u8, 32) };
+			let n = RADIUS_WRITES.fetch_add(1, Ordering::Relaxed);
+			if n % 5 == 0 {
+				betterdiscord::status::set("css.radius_writes", true, format!("{} writes, last {r:?} at +{roff:#x}", n + 1));
+			}
+		}
+	}
 	let Some(bg) = o.background else { return };
 	let Some(mut fill) = BG_TEMPLATE.try_lock().ok().and_then(|t| *t) else {
 		return;
@@ -1387,6 +1995,586 @@ fn hitbox_is(hitbox: usize, at: Option<[f32; 4]>) -> bool {
 	}
 	let f: Vec<f32> = w.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
 	(0..f.len() - 3).any(|i| (0..4).all(|k| (f[i + k] - b[k]).abs() < 0.5))
+}
+
+/// Where a `Style` keeps `visibility` (Visible 0, Hidden 1), `display`
+/// (Block 0, Flex 1, Grid 2, None 3) and `position` (Relative 0, Absolute 1)
+/// (`usize::MAX`: not known)
+static STYLE_VISIBILITY_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+static STYLE_DISPLAY_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+static STYLE_POSITION_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Where `Style` keeps `display` and `position`, read off its code (see
+/// `gpuitree::display_field`, `gpuitree::position_field`).
+pub fn set_layout_offsets(display: usize, position: usize) {
+	STYLE_DISPLAY_OFF.store(display, Ordering::Relaxed);
+	STYLE_POSITION_OFF.store(position, Ordering::Relaxed);
+	betterdiscord::status::set(
+		"css.layout_fields",
+		true,
+		format!("display: none leaves layout as position: absolute (Style display at +{display:#x}, position at +{position:#x})"),
+	);
+}
+
+/// From the code testing them after a style is computed (see
+/// `gpuitree::style_flag_offsets`): the offset most call sites compare with
+/// 1 / with 3.
+pub fn set_style_flag_offsets(found: Vec<((usize, u32), u32)>) {
+	let best = |k: u32| {
+		found
+			.iter()
+			.filter(|((_, c), _)| *c == k)
+			.max_by_key(|(_, n)| *n)
+			.map(|((o, _), n)| (*o, *n))
+	};
+	let summary: Vec<String> = found.iter().take(12).map(|((o, c), n)| format!("+{o:#x}=={c} ×{n}")).collect();
+	betterdiscord::status::set("css.style_flags", true, format!("byte tests after compute_style: {}", summary.join(", ")));
+	if let Some((o, n)) = best(1)
+		&& n >= 2
+	{
+		STYLE_VISIBILITY_OFF.store(o, Ordering::Relaxed);
+		betterdiscord::status::set(
+			"css.hide",
+			true,
+			format!("display: none / visibility: hidden go onto elements (Style visibility at +{o:#x})"),
+		);
+	}
+}
+
+/// Something on the paint stack is hidden (`display: none`, `visibility:
+/// hidden`): the primitive being inserted, whose content mask is at `mask`,
+/// is clipped to nothing (text and images have no style of their own to say
+/// so). True if it was.
+fn clip_away_if_hidden(mask: usize) -> bool {
+	let hidden = STACK.with(|s| {
+		let Ok(mut s) = s.try_borrow_mut() else { return false };
+		let n = s.len();
+		resolve_stack(&mut s, n);
+		s.iter().any(|p| p.o.hidden)
+	});
+	if hidden {
+		unsafe { std::ptr::write_bytes(mask as *mut u8, 0, 16) };
+		CLIPPED_AWAY.fetch_add(1, Ordering::Relaxed);
+	}
+	hidden
+}
+static CLIPPED_AWAY: AtomicU64 = AtomicU64::new(0);
+
+/// Per window: the layout signatures of what `display: none` takes out of
+/// layout (the outermost node of each hidden subtree; see
+/// `gpuitree::layout_sig`)
+/// (with the sheet generation they were found under: kept, and added to,
+/// while that sheet stays, so what scrolls out of a list and back in is
+/// known before it is indexed again)
+static GONE: Mutex<Option<HashMap<usize, (std::collections::HashSet<u64>, std::collections::HashSet<u64>, u64)>>> = Mutex::new(None);
+static LAYOUT_HIDDEN: AtomicU64 = AtomicU64::new(0);
+
+/// A stylesheet is in use (layout nodes get signatures).
+pub fn has_sheet() -> bool {
+	ENGINE.try_lock().map(|e| e.is_some()).unwrap_or(true)
+}
+
+/// The layout node being created, with signature `sig`, is one `display:
+/// none` hides.
+/// `own`: the id of the element laying it out (in `desc`; for a bare layout
+/// box, an element around it, hidden or not).
+pub fn layout_hidden(window: usize, sig: u64, desc: &[u64], own: Option<u64>) -> bool {
+	static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	if *OFF.get_or_init(|| std::env::var_os("BD_NO_LAYOUT_HIDE").is_some()) || STYLE_POSITION_OFF.load(Ordering::Relaxed) == usize::MAX {
+		return false;
+	}
+	let Ok(g) = GONE.try_lock() else { return false };
+	// (and everything id'd in it is hidden too: a signature the tree tied to
+	// the wrong layout node can't take visible things with it. The element
+	// laying it out may be one around a bare box: then what's in the box)
+	g.as_ref().and_then(|m| m.get(&window)).is_some_and(|(sigs, gone_ids, _)| {
+		// (texts tell nodes apart; only ids say what's hidden)
+		let inside: Vec<&u64> = desc.iter().filter(|&&d| Some(d) != own && d & super::gpuitree::TEXT_MARK == 0).collect();
+		sigs.contains(&sig) && inside.iter().all(|d| gone_ids.contains(d)) && (!inside.is_empty() || own.is_some_and(|o| gone_ids.contains(&o)))
+	})
+}
+
+/// Take the node about to be laid out from the `Style` at `style` out of
+/// flow: `position: absolute` (it keeps no room, no gap, and is still laid
+/// out, so text in it is measured; GPUI prepaints it whatever its display,
+/// and a `display: none` Taffy skips leaves text unmeasured, which panics).
+/// Checked: the bytes there are a `Position`, a `Display` and a
+/// `Visibility`.
+pub fn take_out_of_flow(style: usize) {
+	let (poff, doff, voff) = (
+		STYLE_POSITION_OFF.load(Ordering::Relaxed),
+		STYLE_DISPLAY_OFF.load(Ordering::Relaxed),
+		STYLE_VISIBILITY_OFF.load(Ordering::Relaxed),
+	);
+	if poff == usize::MAX || doff == usize::MAX || voff == usize::MAX || style < 0x1_0000_0000 {
+		return;
+	}
+	let (mut p, mut d, mut v) = ([0u8; 1], [0u8; 1], [0u8; 1]);
+	if hook::safe_read(style + poff, &mut p)
+		&& hook::safe_read(style + doff, &mut d)
+		&& hook::safe_read(style + voff, &mut v)
+		&& p[0] <= 1
+		&& d[0] <= 3
+		&& v[0] <= 1
+	{
+		unsafe { *((style + poff) as *mut u8) = 1 };
+		LAYOUT_HIDDEN.fetch_add(1, Ordering::Relaxed);
+	}
+}
+
+/// Every window lays everything out again: now, or (asked again within half
+/// a second) once that half second is over.
+fn relayout_soon() {
+	static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+	static WAITING: AtomicBool = AtomicBool::new(false);
+	const GAP: std::time::Duration = std::time::Duration::from_millis(500);
+	let Ok(mut l) = LAST.lock() else { return };
+	let wait = l.map(|t| GAP.saturating_sub(t.elapsed())).unwrap_or_default();
+	if wait.is_zero() {
+		*l = Some(std::time::Instant::now());
+		super::elements::nudge_window_sizes();
+	} else if !WAITING.swap(true, Ordering::Relaxed) {
+		std::thread::spawn(move || {
+			std::thread::sleep(wait);
+			WAITING.store(false, Ordering::Relaxed);
+			relayout_soon();
+		});
+	}
+}
+
+/// After indexing: the layout signatures of what `display: none` takes out
+/// of layout (the outermost node of each hidden subtree).
+fn index_gone(window: usize, w: &mut WinStyles, engine: &StyleEngine) {
+	let n = w.owned.len();
+	let mut set = std::collections::HashSet::new();
+	let mut gone_ids = std::collections::HashSet::new();
+	let mut unsigned = 0;
+	let mut boxes: HashMap<u64, LayoutBox> = HashMap::new();
+	let (mut styled, mut unsigned_styled) = (0, 0);
+	// text → its font; every text counts, styled or not, and a text drawn
+	// with different fonts (or styled in one place, not in another) gets
+	// none: texts are told apart only by what they say
+	let mut seen: HashMap<u64, Option<Option<FontSet>>> = HashMap::new();
+	for i in 0..n {
+		let o = w.resolve(engine, i);
+		if let Some(Some(h)) = w.texts.get(i) {
+			let e = seen.entry(*h).or_insert(Some(o.font));
+			if *e != Some(o.font) {
+				*e = None;
+			}
+		}
+		if let Some(b) = o.layout {
+			styled += 1;
+			match w.sigs.get(i).copied().unwrap_or(0) {
+				0 => unsigned_styled += 1,
+				sig => {
+					boxes.insert(sig, b);
+				}
+			}
+		}
+		if !o.gone {
+			continue;
+		}
+		if let Some(p) = w.owned.nodes[i].attr("gpui-path") {
+			gone_ids.insert(super::gpuitree::hash_str(p));
+		}
+		let parent_gone = w.owned.nodes[i].parent().is_some_and(|p| w.over[p].is_some_and(|po| po.gone));
+		if parent_gone {
+			continue;
+		}
+		match w.sigs.get(i).copied().unwrap_or(0) {
+			0 => unsigned += 1,
+			s => {
+				set.insert(s);
+			}
+		}
+	}
+	betterdiscord::status::set(
+		"css.layout_hide",
+		true,
+		format!(
+			"out of layout: {} subtrees ({} hidden ones have no id'd element to know their layout by); layout nodes hidden so far {}; lengths set on {} elements ({} layout nodes, {} unknown), written {}",
+			set.len(),
+			unsigned,
+			LAYOUT_HIDDEN.load(Ordering::Relaxed),
+			styled,
+			boxes.len(),
+			unsigned_styled,
+			LENGTH_WRITES.load(Ordering::Relaxed)
+		),
+	);
+	if let Ok(mut g) = GONE.lock() {
+		// (others than were laid out without their room: lay everything out
+		// again, components Phoenix keeps too (they keep their layout, and
+		// their look, until their size changes); at most twice a second)
+		// (kept while the sheet stays, for what isn't in this tree now: rows
+		// scrolled out of a list; what is here is replaced by what it is now,
+		// so a node no longer hidden (a :hover rule ended) comes back)
+		let present: std::collections::HashSet<u64> = w.sigs.iter().copied().filter(|&s| s != 0).collect();
+		let texts: std::collections::HashSet<u64> = w.texts.iter().flatten().copied().collect();
+		let m = g.get_or_insert_with(HashMap::new);
+		let changed = match m.get_mut(&window) {
+			Some((s, ids, sheet)) if *sheet == w.generation && s.len() < 4096 => {
+				let before = s.len();
+				s.retain(|x| !present.contains(x) || set.contains(x));
+				let removed = s.len() != before;
+				let added = set.iter().any(|x| !s.contains(x));
+				s.extend(set);
+				ids.extend(gone_ids);
+				added || removed
+			}
+			old => {
+				let changed = old.is_none_or(|(s, _, _)| *s != set);
+				m.insert(window, (set, gone_ids, w.generation));
+				changed
+			}
+		};
+		let fonts: HashMap<u64, Option<FontSet>> = seen
+			.into_iter()
+			.filter_map(|(h, v)| match v {
+				Some(None) => None,
+				Some(Some(f)) => Some((h, Some(f))),
+				None => Some((h, None)),
+			})
+			.collect();
+		let fonts_changed = FONTS.lock().is_ok_and(|mut l| {
+			let m = l.get_or_insert_with(HashMap::new);
+			let changed = m.get(&window).is_none_or(|(f, sheet)| {
+				*sheet != w.generation
+					|| fonts.iter().any(|(k, v)| f.get(k) != Some(v))
+					|| f.keys().any(|k| texts.contains(k) && !fonts.contains_key(k))
+			});
+			match m.get_mut(&window) {
+				Some((f, sheet)) if *sheet == w.generation && f.len() < 8192 => {
+					f.retain(|k, _| !texts.contains(k) || fonts.contains_key(k));
+					f.extend(fonts)
+				}
+				_ => {
+					m.insert(window, (fonts, w.generation));
+				}
+			}
+			changed
+		});
+		let boxes_changed = LAYOUT_BOXES.lock().is_ok_and(|mut l| {
+			let m = l.get_or_insert_with(HashMap::new);
+			match m.get_mut(&window) {
+				Some((b, sheet)) if *sheet == w.generation && b.len() < 4096 => {
+					let before = b.len();
+					b.retain(|k, _| !present.contains(k) || boxes.contains_key(k));
+					let removed = b.len() != before;
+					let added = boxes.iter().any(|(k, v)| b.get(k) != Some(v));
+					b.extend(boxes);
+					added || removed
+				}
+				old => {
+					let changed = old.is_none_or(|(b, _)| *b != boxes);
+					m.insert(window, (boxes, w.generation));
+					changed
+				}
+			}
+		});
+		// (not for the pointer: its changes redraw, see `pointer_event`; a
+		// window resize at every hover would make the app jitter)
+		if (changed || boxes_changed || fonts_changed) && !POINTER_RESTYLE.load(Ordering::Relaxed) {
+			relayout_soon();
+		}
+	}
+}
+
+/// Per window: text (hashed) → its CSS font (kept while the sheet stays)
+#[allow(clippy::type_complexity)]
+static FONTS: Mutex<Option<HashMap<usize, (HashMap<u64, Option<FontSet>>, u64)>>> = Mutex::new(None);
+
+/// The CSS font of a text about to be laid out in `window`.
+pub fn text_font(window: usize, text: u64) -> Option<FontSet> {
+	let g = FONTS.try_lock().ok()?;
+	g.as_ref()?.get(&window)?.0.get(&text).copied().flatten()
+}
+
+/// Per window: layout signature → the lengths rules set on that node (kept
+/// while the sheet stays, as [`GONE`])
+#[allow(clippy::type_complexity)]
+static LAYOUT_BOXES: Mutex<Option<HashMap<usize, (HashMap<u64, LayoutBox>, u64)>>> = Mutex::new(None);
+static LENGTH_FIELDS: std::sync::OnceLock<super::gpuitree::LayoutFields> = std::sync::OnceLock::new();
+static LENGTH_WRITES: AtomicU64 = AtomicU64::new(0);
+
+static FLEX_FIELDS: std::sync::OnceLock<super::gpuitree::FlexFields> = std::sync::OnceLock::new();
+
+/// Where `Style` keeps its flex settings (see `gpuitree::flex_fields`).
+pub fn set_flex_fields(f: super::gpuitree::FlexFields) {
+	let _ = FLEX_FIELDS.set(f);
+	betterdiscord::status::set(
+		"css.flex",
+		true,
+		format!(
+			"flex-direction, align-*, justify-content, flex-grow/shrink go into layout (Style direction at +{:#x}, alignments +{:#x}..+{:#x}, grow +{:#x}, shrink +{:#x})",
+			f.direction, f.align[0], f.align[3], f.grow, f.shrink
+		),
+	);
+}
+
+/// Where `Style` keeps its lengths (see `gpuitree::layout_fields`).
+pub fn set_length_fields(f: super::gpuitree::LayoutFields) {
+	let _ = LENGTH_FIELDS.set(f);
+	betterdiscord::status::set(
+		"css.lengths",
+		true,
+		format!(
+			"sizes, margins, padding, gaps go into layout (Style size at +{:#x}, margin +{:#x}, padding +{:#x}, gap +{:#x})",
+			f.size[0], f.margin[0], f.padding[0], f.gap[0]
+		),
+	);
+}
+
+/// The lengths rules set on the layout node with signature `sig`.
+pub fn layout_box(window: usize, sig: u64) -> Option<LayoutBox> {
+	LENGTH_FIELDS.get()?;
+	let g = LAYOUT_BOXES.try_lock().ok()?;
+	g.as_ref()?.get(&window)?.0.get(&sig).copied()
+}
+
+/// Write `b` into the `Style` at `style` (each length checked: its tag is
+/// one GPUI uses there).
+pub fn write_lengths(style: usize, b: &LayoutBox) {
+	let Some(f) = LENGTH_FIELDS.get() else { return };
+	if style < 0x1_0000_0000 {
+		return;
+	}
+	let put = |off: usize, l: Option<Len>, auto_ok: bool| {
+		let Some(l) = l else { return };
+		let mut tag = [0u8; 4];
+		if !hook::safe_read(style + off, &mut tag) {
+			return;
+		}
+		let t = u32::from_le_bytes(tag);
+		if !(t <= 2 || (auto_ok && t == u32::MAX)) {
+			return;
+		}
+		let (nt, v) = match l {
+			Len::Px(v) => (0u32, v),
+			Len::Frac(v) => (2, v),
+			Len::Auto if auto_ok => (u32::MAX, 0.0),
+			Len::Auto => return,
+		};
+		unsafe {
+			*((style + off) as *mut u32) = nt;
+			*((style + off + 4) as *mut f32) = v;
+		}
+	};
+	for k in 0..2 {
+		put(f.size[k], b.size[k], true);
+		put(f.min[k], b.min[k], true);
+		put(f.max[k], b.max[k], true);
+		put(f.gap[k], b.gap[k], false);
+	}
+	for k in 0..4 {
+		put(f.margin[k], b.margin[k], true);
+		put(f.padding[k], b.padding[k], false);
+	}
+	if let Some(fl) = FLEX_FIELDS.get() {
+		// (each byte checked: one of the values GPUI keeps there)
+		let byte = |off: usize, v: Option<u8>, max: u8, none_ok: bool| {
+			let Some(v) = v else { return };
+			let mut cur = [0u8; 1];
+			if hook::safe_read(style + off, &mut cur) && (cur[0] <= max || (none_ok && cur[0] == 0xff)) && (v <= max || (none_ok && v == 0xff)) {
+				unsafe { *((style + off) as *mut u8) = v };
+			}
+		};
+		byte(fl.direction, b.direction, 3, false);
+		let doff = STYLE_DISPLAY_OFF.load(Ordering::Relaxed);
+		if doff != usize::MAX {
+			byte(doff, b.display, 2, false);
+		}
+		byte(fl.align[0], b.align[0], 6, true);
+		byte(fl.align[1], b.align[1], 6, true);
+		byte(fl.align[2], b.align[2], 8, true);
+		byte(fl.align[3], b.align[3], 8, true);
+		let float = |off: usize, v: Option<f32>| {
+			let Some(v) = v else { return };
+			let mut cur = [0u8; 4];
+			if hook::safe_read(style + off, &mut cur) && f32::from_le_bytes(cur).is_finite() {
+				unsafe { *((style + off) as *mut f32) = v };
+			}
+		};
+		float(fl.grow, b.grow);
+		float(fl.shrink, b.shrink);
+	}
+	LENGTH_WRITES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Phoenix's own style in the `Style` at `style`, as CSS (property, value),
+/// for the inspector: what the fields BD knows hold (read only).
+pub fn describe_style(style: usize) -> Vec<(String, String)> {
+	let mut b = vec![0u8; 0x300];
+	if style < 0x1_0000_0000 || !hook::safe_read(style, &mut b) {
+		return vec![];
+	}
+	let u8_at = |o: usize| b.get(o).copied();
+	let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
+	let f32_at = |o: usize| b.get(o..o + 4).map(|x| f32::from_le_bytes(x.try_into().unwrap()));
+	let num = |v: f32| {
+		let s = format!("{v:.2}");
+		s.trim_end_matches('0').trim_end_matches('.').to_owned()
+	};
+	// a length: tag Pixels 0, Rems 1, Fraction 2, Auto -1
+	let len = |o: usize| -> Option<String> {
+		let (t, v) = (u32_at(o)?, f32_at(o + 4)?);
+		Some(match t {
+			0 => format!("{}px", num(v)),
+			1 => format!("{}rem", num(v)),
+			2 => format!("{}%", num(v * 100.0)),
+			u32::MAX => "auto".into(),
+			_ => return None,
+		})
+	};
+	let mut out: Vec<(String, String)> = vec![];
+	let mut put = |k: &str, v: Option<String>| {
+		if let Some(v) = v {
+			out.push((k.to_owned(), v));
+		}
+	};
+	let off = |a: &AtomicUsize| Some(a.load(Ordering::Relaxed)).filter(|&o| o != usize::MAX);
+	if let Some(o) = off(&STYLE_DISPLAY_OFF) {
+		put(
+			"display",
+			u8_at(o).and_then(|v| ["block", "flex", "grid", "none"].get(v as usize).map(|s| s.to_string())),
+		);
+	}
+	// (only what differs from GPUI's defaults, as a browser shows what was set)
+	if let Some(o) = off(&STYLE_POSITION_OFF) {
+		put("position", u8_at(o).filter(|&v| v == 1).map(|_| "absolute".to_string()));
+	}
+	if let Some(o) = off(&STYLE_VISIBILITY_OFF) {
+		put("visibility", u8_at(o).filter(|&v| v == 1).map(|_| "hidden".to_string()));
+	}
+	if let Some(f) = FLEX_FIELDS.get() {
+		put(
+			"flex-direction",
+			u8_at(f.direction).and_then(|v| ["row", "column", "row-reverse", "column-reverse"].get(v as usize).map(|s| s.to_string())),
+		);
+		const ITEMS: [&str; 7] = ["start", "end", "flex-start", "flex-end", "center", "baseline", "stretch"];
+		const CONTENT: [&str; 9] = [
+			"start",
+			"end",
+			"flex-start",
+			"flex-end",
+			"center",
+			"stretch",
+			"space-between",
+			"space-evenly",
+			"space-around",
+		];
+		for (k, (name, list)) in [
+			("align-items", &ITEMS[..]),
+			("align-self", &ITEMS[..]),
+			("align-content", &CONTENT[..]),
+			("justify-content", &CONTENT[..]),
+		]
+		.into_iter()
+		.enumerate()
+		{
+			put(name, u8_at(f.align[k]).and_then(|v| list.get(v as usize).map(|s| s.to_string())));
+		}
+		put("flex-grow", f32_at(f.grow).filter(|v| *v != 0.0 && v.is_finite()).map(num));
+		put("flex-shrink", f32_at(f.shrink).filter(|v| *v != 1.0 && v.is_finite()).map(num));
+	}
+	if let Some(f) = LENGTH_FIELDS.get() {
+		let skip_auto = |v: Option<String>| v.filter(|v| v != "auto");
+		put("width", skip_auto(len(f.size[0])));
+		put("height", skip_auto(len(f.size[1])));
+		put("min-width", skip_auto(len(f.min[0])).filter(|v| v != "0px"));
+		put("min-height", skip_auto(len(f.min[1])).filter(|v| v != "0px"));
+		put("max-width", skip_auto(len(f.max[0])));
+		put("max-height", skip_auto(len(f.max[1])));
+		let sides = ["top", "right", "bottom", "left"];
+		for k in 0..4 {
+			put(&format!("margin-{}", sides[k]), len(f.margin[k]).filter(|v| v != "0px"));
+			put(&format!("padding-{}", sides[k]), len(f.padding[k]).filter(|v| v != "0px"));
+		}
+		put("column-gap", len(f.gap[0]).filter(|v| v != "0px"));
+		put("row-gap", len(f.gap[1]).filter(|v| v != "0px"));
+	}
+	if let Some(o) = off(&STYLE_BG_OFF)
+		&& u32_at(o) == Some(0)
+		&& let (Some(h), Some(sat), Some(l), Some(a)) = (f32_at(o + 8), f32_at(o + 12), f32_at(o + 16), f32_at(o + 20))
+		&& a >= 0.01
+		&& a <= 1.0
+		&& [h, sat, l].iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+	{
+		put(
+			"background-color",
+			Some(if a >= 0.999 {
+				format!("hsl({}, {}%, {}%)", num(h * 360.0), num(sat * 100.0), num(l * 100.0))
+			} else {
+				format!("hsla({}, {}%, {}%, {})", num(h * 360.0), num(sat * 100.0), num(l * 100.0), num(a))
+			}),
+		);
+	}
+	if let Some(o) = off(&STYLE_RADIUS_OFF) {
+		let r: Vec<Option<String>> = (0..4).map(|k| len(o + k * 8)).collect();
+		if r.iter().all(Option::is_some) && r.iter().any(|v| v.as_deref() != Some("0px")) {
+			let r: Vec<String> = r.into_iter().flatten().collect();
+			put(
+				"border-radius",
+				Some(if r.iter().all(|v| *v == r[0]) { r[0].clone() } else { r.join(" ") }),
+			);
+		}
+	}
+	out
+}
+
+/// Where a `Style` keeps its `corner_radii` (`usize::MAX`: not yet known)
+static STYLE_RADIUS_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+static RADIUS_WRITES: AtomicU64 = AtomicU64::new(0);
+static HIDDEN_WRITES: AtomicU64 = AtomicU64::new(0);
+/// candidate offset and how many quads agreed on it
+static RADIUS_SEEN: Mutex<(usize, u32)> = Mutex::new((usize::MAX, 0));
+
+/// Learn where a `Style` keeps its corner radii: this quad (`Quad`, repr(C):
+/// corner radii at +128, device px) was drawn from the style just computed;
+/// its radii, in points, as four `AbsoluteLength::Pixels` there. Locked once
+/// three rounded quads agree.
+unsafe fn learn_style_radius(q: *const u8) {
+	if STYLE_RADIUS_OFF.load(Ordering::Relaxed) != usize::MAX {
+		return;
+	}
+	let (style, depth, _) = LAST_STYLE.with(|c| c.get());
+	let now = STACK.with(|s| s.try_borrow().map(|v| v.len()).unwrap_or(0));
+	let scale = SCALE.lock().map(|s| *s).unwrap_or(0.0);
+	if style == 0 || depth != now || scale <= 0.0 {
+		return;
+	}
+	let mut r = [0f32; 4];
+	unsafe { std::ptr::copy_nonoverlapping(q.add(128) as *const f32, r.as_mut_ptr(), 4) };
+	if !r.iter().all(|v| *v > 0.5 && *v < 200.0) {
+		return;
+	}
+	let mut want = [0u8; 32];
+	for k in 0..4 {
+		want[k * 8..k * 8 + 4].copy_from_slice(&0u32.to_le_bytes());
+		want[k * 8 + 4..k * 8 + 8].copy_from_slice(&(r[k] / scale).to_le_bytes());
+	}
+	let mut buf = vec![0u8; STYLE_SCAN];
+	if !hook::safe_read(style, &mut buf) {
+		return;
+	}
+	let Some(off) = (0..STYLE_SCAN - 32).step_by(4).find(|&o| buf[o..o + 32] == want) else {
+		return;
+	};
+	let Ok(mut seen) = RADIUS_SEEN.lock() else { return };
+	if seen.0 == off {
+		seen.1 += 1;
+	} else {
+		*seen = (off, 1);
+	}
+	if seen.1 >= 3 {
+		STYLE_RADIUS_OFF.store(off, Ordering::Relaxed);
+		betterdiscord::status::set(
+			"css.radius",
+			true,
+			format!("border-radius goes onto elements (Style corner_radii at +{off:#x})"),
+		);
+	}
 }
 
 /// Learn where a `Style` keeps its background: this quad (device px at
@@ -1434,6 +2622,10 @@ fn quad_pre_inner(regs: &mut hook::Regs, _: usize) {
 		UNTRACKED.fetch_add(1, Ordering::Relaxed);
 		return;
 	}
+	// (`Quad`: content mask at +24)
+	if clip_away_if_hidden(q as usize + 24) {
+		return;
+	}
 	let scene = regs.x[0] as usize;
 	SCENE.with(|s| s.set(scene));
 	unsafe {
@@ -1446,6 +2638,7 @@ fn quad_pre_inner(regs: &mut hook::Regs, _: usize) {
 		}
 		learn_scale(dev);
 		learn_style_background(q as *const u8);
+		learn_style_radius(q as *const u8);
 		trace_event(
 			&format!(
 				"quad h{:.2} s{:.2} l{:.2} a{:.2} depth{}",
@@ -1716,6 +2909,10 @@ fn glyph_pre_inner(regs: &mut hook::Regs, _: usize) {
 	if s.is_null() || DRAWING.with(|d| d.get()) == 0 {
 		return;
 	}
+	// (`MonochromeSprite`: bounds at +40, content mask at +56)
+	if clip_away_if_hidden(s as usize + 56) {
+		return;
+	}
 	let scene = regs.x[0] as usize;
 	SCENE.with(|c| c.set(scene));
 	let dev = unsafe { [*s.add(10), *s.add(11), *s.add(12), *s.add(13)] };
@@ -1768,6 +2965,10 @@ pub fn image_pre(regs: &mut hook::Regs, u: usize) {
 
 fn image_pre_inner(regs: &mut hook::Regs, _: usize) {
 	if regs.x[1] == 0 || DRAWING.with(|d| d.get()) == 0 {
+		return;
+	}
+	// (`PolychromeSprite`: bounds at +48, content mask at +64)
+	if clip_away_if_hidden(regs.x[1] as usize + 64) {
 		return;
 	}
 	let scene = regs.x[0] as usize;
@@ -1935,7 +3136,8 @@ pub fn report() {
 		"css.applied",
 		true,
 		format!(
-			"sheet {engine}, windows [{windows}], drawing {drawing:#x}; ms total: apply {:.0}, index {:.0}, resolve {:.0}, style {:.0} over {} frames (max ms {:.1}/{:.1}, over 4ms {}/{}); whole draws: {:.0} ms, max {:.1}, over 4ms {}; styles written {}, laid out while painting {}; elements painted {} (in the tree {}, styled {}); quads restyled {}, backgrounds added {}, glyphs recoloured {}; replayed backgrounds seen {}",
+			"sheet {engine}, windows [{windows}], drawing {drawing:#x}; hidden {}; ms total: apply {:.0}, index {:.0}, resolve {:.0}, style {:.0} over {} frames (max ms {:.1}/{:.1}, over 4ms {}/{}); whole draws: {:.0} ms, max {:.1}, over 4ms {}; styles written {}, laid out while painting {}; elements painted {} (in the tree {}, styled {}); quads restyled {}, backgrounds added {}, glyphs recoloured {}; replayed backgrounds seen {}",
+			a(&HIDDEN_WRITES),
 			a(&TIMES[0]) as f64 / 1e6,
 			a(&TIMES[1]) as f64 / 1e6,
 			a(&TIMES[2]) as f64 / 1e6,

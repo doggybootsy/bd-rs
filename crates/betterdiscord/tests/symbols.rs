@@ -168,3 +168,22 @@ fn inlined_element_layouts_are_found_through_drawable() {
 		assert_eq!(d.iter().filter(|(_, o)| starts.binary_search(o).is_err()).count(), 0);
 	}
 }
+
+/// (exploration) `BD_SYMS=<substring>` lists matching symbols of build 2233.
+#[test]
+#[ignore]
+fn list_symbols_matching() {
+	let Ok(pat) = std::env::var("BD_SYMS") else { return };
+	let Some((trie, _)) = load("2233") else { return };
+	let pats: Vec<&str> = pat.split(',').collect();
+	let table = SymbolTable::from_trie(&trie, |_| true, |d| pats.iter().all(|p| d.contains(p))).expect("orphaned trie");
+	let mut names: Vec<&str> = table.iter().map(|(n, _)| n).collect();
+	names.sort();
+	for n in names
+		.iter()
+		.take(std::env::var("BD_SYMS_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(400))
+	{
+		println!("{n} @ {:x?}", table.offsets(n));
+	}
+	println!("({} total)", names.len());
+}

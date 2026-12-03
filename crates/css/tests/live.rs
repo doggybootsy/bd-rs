@@ -17,6 +17,7 @@ fn el(kind: E, slot: usize, parent: Option<u32>, id: &[&str]) -> Record {
 		text: None,
 		entity: None,
 		parent_slot: None,
+		layout_sig: 0,
 	}
 }
 fn view(name: &str, slot: usize, parent: Option<u32>) -> Record {
@@ -32,6 +33,7 @@ fn view(name: &str, slot: usize, parent: Option<u32>) -> Record {
 		text: None,
 		entity: None,
 		parent_slot: None,
+		layout_sig: 0,
 	}
 }
 fn frame(records: Vec<Record>) -> Frame {
@@ -288,6 +290,7 @@ fn custom(ty: &str, slot: usize, parent: Option<u32>) -> Record {
 		text: None,
 		entity: None,
 		parent_slot: None,
+		layout_sig: 0,
 	}
 }
 
@@ -394,20 +397,46 @@ fn layout_boxes_without_elements_group_their_content() {
 	// layout root of its own (laid out by the list); IdScope shares the
 	// svg's node
 	let nodes = vec![
-		LayoutNode { id: 11, children: vec![] },
-		LayoutNode { id: 12, children: vec![] },
+		LayoutNode {
+			id: 11,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 12,
+			children: vec![],
+			sig: 0,
+		},
 		LayoutNode {
 			id: 200,
 			children: vec![11, 12],
+			sig: 0,
 		},
-		LayoutNode { id: 21, children: vec![] },
-		LayoutNode { id: 22, children: vec![] },
+		LayoutNode {
+			id: 21,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 22,
+			children: vec![],
+			sig: 0,
+		},
 		LayoutNode {
 			id: 300,
 			children: vec![21, 22],
+			sig: 0,
 		},
-		LayoutNode { id: 100, children: vec![] },
-		LayoutNode { id: 1, children: vec![100] },
+		LayoutNode {
+			id: 100,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 1,
+			children: vec![100],
+			sig: 0,
+		},
 	];
 	let el_node = vec![None, Some(1), Some(100), Some(11), Some(11), Some(12), Some(21), Some(22)];
 	let recs = regroup(recs, &nodes, &el_node);
@@ -433,17 +462,31 @@ fn anonymous_boxes_around_one_thing_fold_away() {
 	let label = el(E::Text, 0x42, Some(2), &[]);
 	let recs = vec![view(ROOT, 0x01, None), el(E::Div, 0x10, Some(0), &["app"]), list, icon, label];
 	let nodes = vec![
-		LayoutNode { id: 11, children: vec![] },
-		LayoutNode { id: 12, children: vec![] },
+		LayoutNode {
+			id: 11,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 12,
+			children: vec![],
+			sig: 0,
+		},
 		LayoutNode {
 			id: 201,
 			children: vec![11, 12],
+			sig: 0,
 		},
 		LayoutNode {
 			id: 200,
 			children: vec![201],
+			sig: 0,
 		},
-		LayoutNode { id: 100, children: vec![] },
+		LayoutNode {
+			id: 100,
+			children: vec![],
+			sig: 0,
+		},
 	];
 	let recs = regroup(recs, &nodes, &[None, None, Some(100), Some(11), Some(12)]);
 	let mut t = LiveTree::new(root_key(0));
@@ -466,16 +509,41 @@ fn a_view_with_several_children_is_their_container() {
 	label.text = Some("Friends".into());
 	let recs = vec![view(ROOT, 0x01, None), el(E::Div, 0x10, Some(0), &["app"]), list, row, wrap, icon, label];
 	let nodes = vec![
-		LayoutNode { id: 26, children: vec![] },
-		LayoutNode { id: 25, children: vec![26] },
-		LayoutNode { id: 24, children: vec![] },
-		LayoutNode { id: 23, children: vec![24] },
-		LayoutNode { id: 22, children: vec![23] },
+		LayoutNode {
+			id: 26,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 25,
+			children: vec![26],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 24,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 23,
+			children: vec![24],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 22,
+			children: vec![23],
+			sig: 0,
+		},
 		LayoutNode {
 			id: 21,
 			children: vec![25, 22],
+			sig: 0,
 		},
-		LayoutNode { id: 42, children: vec![] },
+		LayoutNode {
+			id: 42,
+			children: vec![],
+			sig: 0,
+		},
 	];
 	let recs = regroup(recs, &nodes, &[None, None, Some(42), Some(21), Some(25), Some(26), Some(24)]);
 	let mut t = LiveTree::new(root_key(0));
@@ -499,9 +567,21 @@ fn children_go_into_the_innermost_of_a_wrapper_chain() {
 	let icon = el(E::Svg, 0x33, Some(3), &[]); // hung off the view by the hooks
 	let recs = vec![view(ROOT, 0x01, None), el(E::Div, 0x10, Some(0), &["app"]), list, v, w, d, icon];
 	let nodes = vec![
-		LayoutNode { id: 51, children: vec![] },
-		LayoutNode { id: 50, children: vec![51] },
-		LayoutNode { id: 40, children: vec![50] },
+		LayoutNode {
+			id: 51,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 50,
+			children: vec![51],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 40,
+			children: vec![50],
+			sig: 0,
+		},
 	];
 	let recs = regroup(recs, &nodes, &[None, None, Some(40), Some(50), Some(50), Some(50), Some(51)]);
 	let mut t = LiveTree::new(root_key(0));
@@ -523,10 +603,26 @@ fn a_partial_frame_still_patches_after_regrouping() {
 		el(E::Svg, 0x30, Some(2), &[]),
 	];
 	let nodes = vec![
-		LayoutNode { id: 3, children: vec![] },
-		LayoutNode { id: 2, children: vec![3] },
-		LayoutNode { id: 1, children: vec![2] },
-		LayoutNode { id: 9, children: vec![1] },
+		LayoutNode {
+			id: 3,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 2,
+			children: vec![3],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 1,
+			children: vec![2],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 9,
+			children: vec![1],
+			sig: 0,
+		},
 	];
 	t.apply(&frame(regroup(full, &nodes, &[None, Some(1), Some(2), Some(3)])));
 	// partial frame: only div#side again (its layout node now sits under a
@@ -535,9 +631,21 @@ fn a_partial_frame_still_patches_after_regrouping() {
 	side2.bounds = Some([5.0, 5.0, 90.0, 90.0]);
 	let part = vec![side2, el(E::Svg, 0x30, Some(0), &[])];
 	let nodes2 = vec![
-		LayoutNode { id: 13, children: vec![] },
-		LayoutNode { id: 12, children: vec![13] },
-		LayoutNode { id: 77, children: vec![12] },
+		LayoutNode {
+			id: 13,
+			children: vec![],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 12,
+			children: vec![13],
+			sig: 0,
+		},
+		LayoutNode {
+			id: 77,
+			children: vec![12],
+			sig: 0,
+		},
 	];
 	t.apply(&frame(regroup(part, &nodes2, &[Some(12), Some(13)])));
 	assert_eq!(t.stats.unmatched, 0, "{:?}", t.stats);
@@ -563,6 +671,7 @@ fn a_root_view_holding_boxes_patches_in_later_frames() {
 			text: None,
 			entity: None,
 			parent_slot: None,
+			layout_sig: 0,
 		};
 		v.bounds = Some([0.0, 0.0, 800.0, 600.0]);
 		let mut a = el(E::Div, 0x10, Some(0), &["a"]);
@@ -570,11 +679,31 @@ fn a_root_view_holding_boxes_patches_in_later_frames() {
 		let mut b = el(E::Div, 0x11, Some(0), &["b"]);
 		b.bounds = Some([100.0, 0.0, 100.0, 100.0]);
 		let nodes = vec![
-			LayoutNode { id: 2, children: vec![] },
-			LayoutNode { id: 3, children: vec![] },
-			LayoutNode { id: 5, children: vec![2] },
-			LayoutNode { id: 6, children: vec![3] },
-			LayoutNode { id: 1, children: vec![5, 6] },
+			LayoutNode {
+				id: 2,
+				children: vec![],
+				sig: 0,
+			},
+			LayoutNode {
+				id: 3,
+				children: vec![],
+				sig: 0,
+			},
+			LayoutNode {
+				id: 5,
+				children: vec![2],
+				sig: 0,
+			},
+			LayoutNode {
+				id: 6,
+				children: vec![3],
+				sig: 0,
+			},
+			LayoutNode {
+				id: 1,
+				children: vec![5, 6],
+				sig: 0,
+			},
 		];
 		regroup(vec![v, a, b], &nodes, &[Some(1), Some(2), Some(3)])
 	};
@@ -1009,4 +1138,84 @@ fn refreshes_that_each_draw_a_bit_less_dont_wear_the_tree_away() {
 		});
 	}
 	assert!(t.len() * 2 >= before, "tree kept most of itself: {} of {before}", t.len());
+}
+
+#[test]
+fn a_moved_address_now_used_by_another_element_moves_nothing() {
+	let mut t = LiveTree::new(root_key(0));
+	let mut f = full(100, false);
+	let mut btn = el(E::Div, 150, Some(1), &[]);
+	btn.bounds = Some([10.0, 700.0, 32.0, 32.0]);
+	f.records.push(btn);
+	t.apply(&f);
+	// slot 150 is a 286×42 row this frame (GPUI reused the address)
+	t.apply(&Frame {
+		records: vec![],
+		moved: vec![(150, [81.0, 437.0, 286.0, 42.0])],
+		groups: vec![],
+		full: false,
+	});
+	fn find(n: &bd_css::live::Node, slot: usize) -> Option<&bd_css::live::Node> {
+		if n.slot == slot {
+			return Some(n);
+		}
+		n.children.iter().find_map(|c| find(c, slot))
+	}
+	assert_eq!(find(t.root(), 150).and_then(|n| n.bounds), Some([10.0, 700.0, 32.0, 32.0]));
+	// the same element moving (scrolled) does move
+	t.apply(&Frame {
+		records: vec![],
+		moved: vec![(150, [10.0, 650.0, 32.0, 32.0])],
+		groups: vec![],
+		full: false,
+	});
+	assert_eq!(find(t.root(), 150).and_then(|n| n.bounds), Some([10.0, 650.0, 32.0, 32.0]));
+}
+
+#[test]
+fn a_row_moved_up_is_put_back_where_it_was() {
+	const ROW: &str = "discord_desktop::ui::sidebar::dm_row_view::DmRowView";
+	let mut t = LiveTree::new(root_key(0));
+	let mut f = full(100, false);
+	let mut list = el(E::Div, 110, Some(1), &["app", "dm-list"]);
+	list.bounds = Some([0.0, 100.0, 300.0, 600.0]);
+	f.records.push(list);
+	let li = f.records.len() as u32 - 1;
+	f.records.push(view(ROW, 111, Some(li)));
+	let mut row = el(E::Div, 112, Some(li + 1), &[]);
+	row.bounds = Some([0.0, 400.0, 300.0, 42.0]);
+	f.records.push(row);
+	t.apply(&f);
+	// redrawn 80pt higher (rows above it hidden), same address
+	let mut up = el(E::Div, 112, Some(0), &[]);
+	up.bounds = Some([0.0, 320.0, 300.0, 42.0]);
+	t.apply(&frame(vec![view(ROW, 211, None), up]));
+	let o = t.to_owned_tree();
+	assert_eq!(count(&o, "#dm-list > .dm-row-view").unwrap(), 1, "still in the list");
+}
+
+#[test]
+fn a_view_drawn_again_does_not_take_another_views_name_from_its_box() {
+	const ROW: &str = "discord_desktop::ui::sidebar::dm_row_view::DmRowView";
+	const REGION: &str = "discord_desktop::workspace::Region";
+	let mut t = LiveTree::new(root_key(0));
+	// a frame that named the page wrongly (a row's view on it)
+	let mut f = full(100, false);
+	f.records.push(view(REGION, 110, Some(1)));
+	f.records.push(view(ROW, 111, Some(2)));
+	let mut page = el(E::Div, 112, Some(3), &[]);
+	page.bounds = Some([300.0, 80.0, 900.0, 700.0]);
+	f.records.push(page);
+	t.apply(&f);
+	assert_eq!(count(&t.to_owned_tree(), ".dm-row-view").unwrap(), 1);
+	// drawn again, named by its own view: the row's name goes
+	let mut f = full(200, false);
+	f.records.push(view(REGION, 210, Some(1)));
+	let mut page = el(E::Div, 212, Some(2), &[]);
+	page.bounds = Some([300.0, 80.0, 900.0, 700.0]);
+	f.records.push(page);
+	t.apply(&f);
+	let o = t.to_owned_tree();
+	assert_eq!(count(&o, ".region").unwrap(), 1, "still the region");
+	assert_eq!(count(&o, ".dm-row-view").unwrap(), 0, "not a DM row");
 }

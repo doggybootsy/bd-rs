@@ -41,7 +41,11 @@
 		{#if session.elements.get().iter().any(|w| w.truncated)}
 			<text class="truncated">Tree truncated (node cap reached)</text>
 		{/if}
-		<div class="tree" onmouseleave={move |_| session.hover_element(None)}>
+		<div class="tree" tabindex="0" onmouseleave={move |_| session.hover_element(None)} onkeydown={move |e| {
+			if session.tree_key(e.key.as_deref().unwrap_or_default(), &tree) {
+				e.stop();
+			}
+		}}>
 			{#each session.elements.get().iter().map(|w| (w.title.clone(), w.root.clone())) as (title, root)}
 				<text class="window">{if title.is_empty() { "(untitled window)" } else { title.as_str() }}</text>
 				<ElementRow node={root} depth={0} />

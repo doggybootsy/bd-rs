@@ -522,6 +522,8 @@ enum Pending {
 	Elements,
 	Plugins,
 	Logs,
+	/// Phoenix's own style of this element (its key)
+	Style(u64),
 	Ignore,
 }
 
@@ -556,6 +558,9 @@ pub struct Session {
 	pub elements: State<Shared<Vec<EWindow>>>,
 	pub style: State<Shared<StyleTree>>,
 	pub el_selected: State<Option<u64>>,
+	/// Phoenix's own style of the selected element: (its key, (property,
+	/// value)), as the runtime last read it
+	pub native_style: State<Option<(u64, Vec<(String, String)>)>>,
 	/// expanded/collapsed overrides; default: the first 4 levels expanded
 	pub el_open: State<HashMap<u64, bool>>,
 	pub el_filter: State<String>,
@@ -612,6 +617,7 @@ impl Session {
 			elements: State::new(Shared::new(vec![])),
 			style: State::new(Shared::new(StyleTree::default())),
 			el_selected: State::new(None),
+			native_style: State::new(None),
 			el_open: State::new(HashMap::new()),
 			el_filter: State::new(String::new()),
 			el_query: State::new(String::new()),
@@ -712,7 +718,10 @@ impl Session {
 		match self.tab.get() {
 			Tab::Views => self.call("views.tree", Value::Null, Pending::Tree),
 			// the CSS tab matches its rules against the same tree
-			Tab::Elements | Tab::Css => self.call("gpui.tree", Value::Null, Pending::Elements),
+			Tab::Elements | Tab::Css => {
+				self.call("gpui.tree", Value::Null, Pending::Elements);
+				self.ask_native_style();
+			}
 			Tab::Plugins => self.call("plugins.list", Value::Null, Pending::Plugins),
 			_ => {}
 		}
@@ -803,7 +812,7 @@ impl Session {
 							let w: Vec<EWindow> = w
 								.into_iter()
 								.map(|w| EWindow {
-									title: format!("Window {}", w.ordinal + 1),
+									title: w.title.clone().unwrap_or_else(|| format!("Window {}", w.ordinal + 1)),
 									truncated: false,
 									root: ENode::from(w.root),
 								})
@@ -812,6 +821,20 @@ impl Session {
 							self.elements.set(Shared::new(w));
 						}
 						Pending::Plugins => self.plugins.set(serde_json::from_value(v).unwrap_or_default()),
+						Pending::Style(key) => {
+							// (still the selected element; a pending reply keeps the last)
+							if self.el_selected.get() == Some(key)
+								&& let Some(list) = v.get("style").and_then(Value::as_array)
+							{
+								let decls: Vec<(String, String)> = list
+									.iter()
+									.filter_map(|p| Some((p.get(0)?.as_str()?.to_owned(), p.get(1)?.as_str()?.to_owned())))
+									.collect();
+								if self.native_style.get().as_ref() != Some(&(key, decls.clone())) {
+									self.native_style.set(Some((key, decls)));
+								}
+							}
+						}
 						Pending::Logs => {
 							let mut l: Vec<LogLine> = serde_json::from_value(v).unwrap_or_default();
 							self.logs.update(|logs| {
@@ -882,6 +905,14 @@ impl Session {
 	pub fn select_element(&self, id: Option<u64>) {
 		self.el_selected.set(id);
 		self.call("gpui.highlight", json!({ "key": id }), Pending::Ignore);
+		self.ask_native_style();
+	}
+
+	/// Ask the runtime for the selected element's own style (Phoenix's).
+	fn ask_native_style(&self) {
+		if let Some(key) = self.el_selected.get() {
+			self.call("gpui.style", json!({ "key": key }), Pending::Style(key));
+		}
 	}
 
 	/// Hovering a tree row highlights it in BetterDiscord; leaving the tree
@@ -892,6 +923,98 @@ impl Session {
 	}
 
 	/// Root → selected element, as (id, `div.a#b`) for the breadcrumb bar.
+	/// Arrow keys in the element tree, as in browser devtools: up/down move
+	/// through the rows shown, left collapses (or goes to the parent), right
+	/// expands (or goes to the first child). True if the key was used.
+	pub fn tree_key(&self, key: &str, tree: &ElTree) -> bool {
+		// (id, parent, has children, open) of every row shown, in order
+		struct Row {
+			id: u64,
+			parent: Option<u64>,
+			kids: bool,
+			open: bool,
+		}
+		// (the same rows `ElementRow` draws: filtered ones only, layout boxes
+		// left out when hidden, their contents in their place)
+		struct Ctx<'a> {
+			shown: &'a Option<HashSet<u64>>,
+			hide_boxes: bool,
+			open: State<HashMap<u64, bool>>,
+		}
+		fn walk(n: &Shared<ENode>, parent: Option<u64>, level: u32, cx: &Ctx, out: &mut Vec<Row>) {
+			if cx.shown.as_ref().is_some_and(|s| !s.contains(&n.id)) {
+				return;
+			}
+			if n.layout_box && cx.hide_boxes {
+				for c in &n.children {
+					walk(c, parent, level, cx, out);
+				}
+				return;
+			}
+			let kids = !n.children.is_empty();
+			let is_open = kids && (cx.shown.is_some() || Session::is_open(cx.open, n.id, level < 4));
+			out.push(Row {
+				id: n.id,
+				parent,
+				kids,
+				open: is_open,
+			});
+			if is_open {
+				for c in &n.children {
+					walk(c, Some(n.id), level + 1, cx, out);
+				}
+			}
+		}
+		let key = key.to_ascii_lowercase();
+		if !matches!(key.as_str(), "up" | "down" | "left" | "right") {
+			return false;
+		}
+		let shown = tree.shown.with(|s| s.clone());
+		let cx = Ctx {
+			shown: &shown,
+			hide_boxes: self.hide_layout_boxes.get(),
+			open: self.el_open,
+		};
+		let mut rows = vec![];
+		for w in self.elements.get().iter() {
+			walk(&w.root, None, 0, &cx, &mut rows);
+		}
+		if rows.is_empty() {
+			return false;
+		}
+		let at = self.el_selected.get().and_then(|id| rows.iter().position(|r| r.id == id));
+		let go = |i: usize| {
+			self.select_element(Some(rows[i].id));
+			// (the row scrolls into view like a picked one)
+			self.picks.update(|p| *p += 1);
+		};
+		match (key.as_str(), at) {
+			(_, None) => go(0),
+			("up", Some(i)) => go(i.saturating_sub(1)),
+			("down", Some(i)) => go((i + 1).min(rows.len() - 1)),
+			("left", Some(i)) => {
+				if rows[i].open {
+					self.el_open.update(|o| {
+						o.insert(rows[i].id, false);
+					});
+				} else if let Some(p) = rows[i].parent.and_then(|p| rows.iter().position(|r| r.id == p)) {
+					go(p);
+				}
+			}
+			("right", Some(i)) => {
+				if rows[i].kids && !rows[i].open {
+					self.el_open.update(|o| {
+						o.insert(rows[i].id, true);
+					});
+				} else if rows[i].open && i + 1 < rows.len() {
+					go(i + 1);
+				}
+			}
+			_ => {}
+		}
+		true
+	}
+
 	pub fn element_path(&self) -> Vec<(u64, String)> {
 		fn walk(n: &Shared<ENode>, id: u64, path: &mut Vec<(u64, String)>) -> bool {
 			path.push((n.id, n.crumb()));
@@ -1179,6 +1302,40 @@ impl Session {
 				}
 			}
 			out.blocks.extend(blocks.into_iter().filter(|b| !b.decls.is_empty()));
+		}
+		// Phoenix's own style of the element: under every rule, like a
+		// browser's element styles (struck through where a rule sets it)
+		if let Some((key, native)) = self.native_style.get()
+			&& key == id
+			&& !native.is_empty()
+		{
+			let decls: Vec<StyleDecl> = native
+				.iter()
+				.map(|(k, v)| StyleDecl {
+					name: k.clone(),
+					value: v.clone(),
+					important: false,
+					overridden: won.iter().any(|w| &w.0 == k),
+					painted: true,
+					unsupported: None,
+				})
+				.collect();
+			for (k, v) in &native {
+				if !won.iter().any(|w| &w.0 == k) {
+					won.push((k.clone(), v.clone(), true));
+				}
+			}
+			// (after this element's own rules, before what it inherits)
+			let at = out.blocks.iter().position(|b| b.inherited).unwrap_or(out.blocks.len());
+			out.blocks.insert(
+				at,
+				StyleBlock {
+					selector: "element".into(),
+					source: "Phoenix".into(),
+					inherited: false,
+					decls,
+				},
+			);
 		}
 		won.sort_by(|a, b| a.0.cmp(&b.0));
 		out.computed = won;

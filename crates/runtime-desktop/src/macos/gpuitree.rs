@@ -42,6 +42,16 @@ const GLOBAL_FMT: &str = "<gpui::element::GlobalElementId as core::fmt::Display>
 const ID_FMT: &str = "<gpui::window::ElementId as core::fmt::Display>::fmt";
 const WINDOW_REFRESH: &str = "<gpui::window::Window>::refresh";
 const CONTENT_MASK: &str = "<gpui::window::Window>::content_mask";
+/// a `Style` turned into Taffy's: where it reads `display` from
+const TO_TAFFY: &str = "<gpui::style::Style as gpui::taffy::ToTaffy<taffy::style::Style>>::to_taffy";
+/// a `StyleRefinement` onto a `Style`: where it keeps `position`
+const REFINE: &str = "<gpui::style::Style as refineable::Refineable>::refine";
+/// GPUI's insert into a window's set of dirty views
+const DIRTY_SET_INSERT: &str = "<hashbrown::map::HashMap<gpui::app::entity_map::EntityId, (), rustc_hash::FxBuildHasher>>::insert";
+/// the window's text style: where it keeps its stack of them
+const TEXT_STYLE: &str = "<gpui::window::Window>::text_style";
+/// a `TextStyleRefinement` onto a `TextStyle`: where it keeps font size/weight
+const TEXT_REFINE: &str = "<gpui::style::TextStyle as refineable::Refineable>::refine";
 /// a div's style, computed right before it lays out / paints (returned
 /// through x8): CSS goes into it, so GPUI draws it as the element's own
 const COMPUTE_STYLE: &str = "<gpui::elements::div::Interactivity>::compute_style_internal";
@@ -118,6 +128,11 @@ pub fn init(img: &Image) {
 		ID_FMT.into(),
 		WINDOW_REFRESH.into(),
 		CONTENT_MASK.into(),
+		TO_TAFFY.into(),
+		REFINE.into(),
+		TEXT_STYLE.into(),
+		TEXT_REFINE.into(),
+		DIRTY_SET_INSERT.into(),
 		COMPUTE_STYLE.into(),
 	];
 	for (ty, _) in TYPES {
@@ -241,8 +256,93 @@ pub fn init(img: &Image) {
 	// the clip GPUI paints under (CSS backgrounds BD adds are clipped like
 	// the element's own)
 	match hookable(COMPUTE_STYLE) {
-		Ok(a) => plan.push((a, Phase::Style, 0)),
+		Ok(a) => {
+			plan.push((a, Phase::Style, 0));
+			// (where `Style` keeps `visibility` and `display`: read off the
+			// code that tests them after computing a style)
+			let text = img.text();
+			let (base, size) = (text.addr, text.size);
+			std::thread::spawn(move || {
+				let code = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
+				let found = style_flag_offsets(code, base, a);
+				super::paint::set_style_flag_offsets(found);
+			});
+		}
 		Err(e) => status("css.style", false, format!("CSS can't go onto elements: {e}")),
+	}
+	// (where `Style` keeps `display` and `position`: what `display: none`
+	// takes out of layout goes `position: absolute`)
+	let read = |f: usize, n: usize| {
+		let mut code = vec![0u8; n];
+		hook::safe_read(f, &mut code).then_some(code)
+	};
+	let display = resolve(TO_TAFFY).ok().and_then(|f| read(f, 4 * 512)).and_then(|c| display_field(&c));
+	let position = display.and_then(|d| {
+		let f = resolve(REFINE).ok()?;
+		position_field(&read(f, 4 * 1024)?, f, d)
+	});
+	if let Ok(f) = resolve(DIRTY_SET_INSERT) {
+		let _ = DIRTY_INSERT.set(f);
+	}
+	let lengths = resolve(REFINE).ok().and_then(|f| layout_fields(&read(f, 4 * 1024)?, f));
+	let stack = resolve(TEXT_STYLE).ok().and_then(|f| text_stack_fields(&read(f, 4 * 64)?));
+	let fields = resolve(TEXT_REFINE).ok().and_then(|f| text_fields(&read(f, 4 * 256)?, f));
+	match (stack, fields) {
+		(Some(st), Some(tf)) => {
+			let _ = TEXT_STACK.set(st);
+			let _ = TEXT_FIELDS.set(tf);
+			status(
+				"css.fonts",
+				true,
+				format!(
+					"font-size, font-weight and font-family go into text layout (Window text styles at +{:#x}, {} bytes each; size +{:#x}, weight +{:#x}, family {:?})",
+					st.ptr,
+					st.size,
+					tf.size,
+					tf.weight,
+					tf.family.map(|o| format!("+{o:#x}"))
+				),
+			);
+		}
+		(st, _) => status(
+			"css.fonts",
+			false,
+			format!(
+				"{} not recognised: fonts aren't applied",
+				if st.is_none() { "Window::text_style" } else { "TextStyle::refine" }
+			),
+		),
+	}
+	match resolve(REFINE).ok().and_then(|f| flex_fields(&read(f, 4 * 1024)?, f)) {
+		Some(fl) => super::paint::set_flex_fields(fl),
+		None => status(
+			"css.flex",
+			false,
+			"Style::refine's flex settings not recognised: flex and alignment aren't applied",
+		),
+	}
+	match lengths {
+		Some(l) => super::paint::set_length_fields(l),
+		None => status(
+			"css.lengths",
+			false,
+			"Style::refine's lengths not recognised: sizes, margins, padding and gaps aren't applied",
+		),
+	}
+	match (display, position) {
+		(Some(d), Some(p)) => super::paint::set_layout_offsets(d, p),
+		(d, _) => status(
+			"css.layout_fields",
+			false,
+			format!(
+				"{} not recognised: display: none keeps its room",
+				if d.is_none() {
+					"Style::to_taffy (display)"
+				} else {
+					"Style::refine (position)"
+				}
+			),
+		),
 	}
 	match resolve(CONTENT_MASK).ok().and_then(content_mask_fields) {
 		Some(f) => super::paint::set_content_mask_fields(f),
@@ -662,6 +762,24 @@ struct Building {
 	nodes_at_start: Vec<usize>,
 	/// argument registers of the `request_layout` calls in progress
 	taffy_args: Vec<[u64; 8]>,
+	/// layout node → the record whose own node it is
+	node_rec: HashMap<u64, u32>,
+	/// layout node → the id'd elements in it (itself included), id paths
+	/// hashed
+	node_desc: HashMap<u64, Vec<u64>>,
+	/// layout node → its signature ([`layout_sig`])
+	node_sig: HashMap<u64, u64>,
+	/// layout node → how many layout nodes its subtree has (itself included;
+	/// measured leaves count 1)
+	node_size: HashMap<u64, u32>,
+	/// layout nodes holding something laid out in an earlier frame
+	unsure_nodes: std::collections::HashSet<u64>,
+	/// (taffy_pre → taffy_post) what the node being created holds, its
+	/// signature, its subtree's size
+	desc_stack: Vec<(Vec<u64>, u64, u32, bool)>,
+	/// text records laid out with CSS fonts in the window's text style: the
+	/// bytes to put back when each ends
+	text_saved: Vec<(u32, Vec<(usize, [u8; 8])>)>,
 	/// while the children argument is being learned: every candidate list,
 	/// per node index, so this frame can still be grouped once it locks
 	taffy_cands: Vec<(usize, Vec<Option<Vec<u64>>>)>,
@@ -700,6 +818,13 @@ impl Building {
 			el_node: take(&mut self.el_node),
 			nodes_at_start: take(&mut self.nodes_at_start),
 			taffy_args: take(&mut self.taffy_args),
+			node_rec: take(&mut self.node_rec),
+			node_desc: take(&mut self.node_desc),
+			node_sig: take(&mut self.node_sig),
+			node_size: take(&mut self.node_size),
+			unsure_nodes: take(&mut self.unsure_nodes),
+			desc_stack: vec![],
+			text_saved: vec![],
 			taffy_cands: take(&mut self.taffy_cands),
 			full_refresh: self.full_refresh,
 			drawable_stack: take(&mut self.drawable_stack),
@@ -708,6 +833,99 @@ impl Building {
 			published: true,
 		}
 	}
+}
+
+/// A layout node's signature: the id'd elements in it (id paths hashed,
+/// sorted), its number of children and of layout nodes under it (a box that
+/// holds a hidden one beside content with no ids is not the hidden one); 0
+/// when it holds no id'd element.
+pub fn layout_sig(desc: &[u64], children: usize, size: u32) -> u64 {
+	if desc.is_empty() {
+		return 0;
+	}
+	use std::hash::{Hash, Hasher};
+	let mut h = std::collections::hash_map::DefaultHasher::new();
+	desc.hash(&mut h);
+	children.hash(&mut h);
+	size.hash(&mut h);
+	h.finish().clamp(1, u64::MAX - 1)
+}
+
+pub fn hash_str(s: &str) -> u64 {
+	use std::hash::{Hash, Hasher};
+	let mut h = std::collections::hash_map::DefaultHasher::new();
+	s.hash(&mut h);
+	// (the top bit marks texts: never an id's)
+	h.finish() & !TEXT_MARK
+}
+
+/// After each call to `compute_style_internal` (the `Style` written through
+/// x8, set up from sp/fp + an offset or another register), the byte loads
+/// from that `Style` compared with a constant: (field offset, constant) and
+/// how many call sites do it. `visibility == Hidden` is a compare with 1,
+/// `display == None` with 3.
+fn style_flag_offsets(code: &[u8], base: usize, target: usize) -> Vec<((usize, u32), u32)> {
+	use betterdiscord::arm64 as a;
+	let n = code.len() / 4;
+	let mut seen: HashMap<(usize, u32), u32> = HashMap::new();
+	for i in 0..n {
+		let pc = base + i * 4;
+		let insn = a::read(code, i * 4);
+		let Some((true, t)) = a::decode_b(insn, pc) else { continue };
+		if t != target {
+			continue;
+		}
+		// x8 before the call: (base register, offset)
+		let mut out: Option<(u32, usize)> = None;
+		for j in (i.saturating_sub(16)..i).rev() {
+			let w = a::read(code, j * 4);
+			if let Some((8, rn, imm)) = a::decode_add_imm(w) {
+				out = Some((rn, imm));
+				break;
+			}
+			if let Some((8, rm)) = a::decode_mov_x(w) {
+				out = Some((rm, 0));
+				break;
+			}
+		}
+		let Some((breg, boff)) = out else { continue };
+		// (a register x8 was copied from may be reused after the call: only
+		// sp/fp-based styles are trusted, or the register it came from)
+		for j in i + 1..(i + 80).min(n) {
+			let w = a::read(code, j * 4);
+			if let Some((true, t2)) = a::decode_b(w, base + j * 4)
+				&& t2 == target
+			{
+				break;
+			}
+			if w == 0xd65f_03c0 {
+				break; // ret
+			}
+			let Some((rt, rn, off)) = a::decode_ldrb_uimm(w) else { continue };
+			if rn != breg || off < boff {
+				continue;
+			}
+			// the loaded byte compared with a constant within the next few
+			for k in j + 1..(j + 4).min(n) {
+				let w2 = a::read(code, k * 4);
+				if let Some((r, imm)) = a::decode_cmp_w_imm(w2)
+					&& r == rt
+				{
+					*seen.entry((off - boff, imm)).or_default() += 1;
+					break;
+				}
+				if let Some((r, 0)) = a::decode_tb_bit(w2)
+					&& r == rt
+				{
+					*seen.entry((off - boff, 1)).or_default() += 1;
+					break;
+				}
+			}
+		}
+	}
+	let mut v: Vec<((usize, u32), u32)> = seen.into_iter().collect();
+	v.sort_by(|x, y| y.1.cmp(&x.1));
+	v
 }
 
 /// Painting has begun: build the tree from this frame's layout now (once),
@@ -832,6 +1050,11 @@ fn draw_pre(regs: &mut hook::Regs, _: usize) {
 			{
 				v.push(h);
 			}
+			if h != 0
+				&& let Ok(mut m) = HANDLE_OF.lock()
+			{
+				m.insert(window, h);
+			}
 		}
 	}
 	let full_refresh = REFRESHING_FLAG.get().is_some_and(|&off| {
@@ -856,6 +1079,13 @@ fn draw_pre(regs: &mut hook::Regs, _: usize) {
 				el_node: Vec::with_capacity(1024),
 				nodes_at_start: vec![],
 				taffy_args: vec![],
+				node_rec: HashMap::new(),
+				node_desc: HashMap::new(),
+				node_sig: HashMap::new(),
+				node_size: HashMap::new(),
+				unsure_nodes: Default::default(),
+				desc_stack: vec![],
+				text_saved: vec![],
 				taffy_cands: vec![],
 				full_refresh,
 				drawable_stack: vec![],
@@ -937,7 +1167,10 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 		let id_path = if gid != 0 { read_global_id(gid) } else { vec![] };
 		let kind = match kind {
 			K::View => {
-				let name = super::viewtrack::view_name_in(this);
+				// (only from an AnyView that reads whole, its entity too: a
+				// cached view's element can sit where this frame has put
+				// another view's since, and that one's name is no name for it)
+				let name = super::viewtrack::view_name_in(this).filter(|_| super::viewtrack::view_entity_in(this).is_some());
 				if name.is_none() {
 					static DUMPED: AtomicUsize = AtomicUsize::new(0);
 					if DUMPED.fetch_add(1, Ordering::Relaxed) < 2 {
@@ -1014,6 +1247,7 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 			text,
 			entity,
 			// (laid out while a kept element prepaints/paints: a list's items)
+			layout_sig: 0,
 			parent_slot: match (parent, b.layout.last(), b.paint.last()) {
 				(None, None, Some((Painting::Persisted(s), _))) => Some(*s),
 				_ => None,
@@ -1023,7 +1257,228 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 		b.nodes_at_start.push(b.nodes.len());
 		b.by_this.insert(this, i);
 		b.layout.push(i);
+		// (the view it's in: the nearest view, itself included, if its
+		// entity is known; a nearer view without one would replay from cache)
+		if let Some(e) = b.layout.iter().rev().map(|&r| &b.els[r as usize]).find_map(|r| r.entity)
+			&& let Ok(mut m) = VIEW_ENTITY_OF.try_lock()
+		{
+			if m.len() > 50_000 {
+				m.clear();
+			}
+			m.insert(this, e);
+		}
+		// (CSS fonts: text is shaped from the window's text style now, at
+		// its layout; the shaped lines are what it paints)
+		if let Some(t) = b.els[i as usize].text.as_deref() {
+			let anchor = text_anchor(b);
+			let key = text_key(t, anchor);
+			if let Ok(mut m) = TEXT_KEYS.try_lock() {
+				if m.len() > 20_000 {
+					m.clear();
+				}
+				m.insert(this, key);
+			}
+			if let Some(f) = super::paint::text_font(b.window, key)
+				&& let Some(saved) = set_text_font(b.window, f)
+			{
+				b.text_saved.push((i, saved));
+			}
+		}
 	});
+}
+
+/// The nearest element around the text being laid out that is the same
+/// across frames: a GPUI id path (named parts) or a view's entity; 0 if
+/// none. (Texts are often laid out alone under their view, e.g. a status
+/// line, so the view's entity is what tells the same words in two places
+/// apart.)
+fn text_anchor(b: &Building) -> u64 {
+	b.layout
+		.iter()
+		.rev()
+		.skip(1)
+		.find_map(|&r| {
+			let rec = b.els.get(r as usize)?;
+			let parts: Vec<&str> = rec.id_path.iter().filter_map(IdPart::name).collect();
+			if !parts.is_empty() {
+				return Some(hash_str(&parts.join("/")));
+			}
+			rec.entity.map(|e| hash_str(&format!("entity:{e}")))
+		})
+		.unwrap_or(0)
+}
+
+/// A text told apart by what it says and where (see `text_anchor`).
+pub fn text_key(text: &str, anchor: u64) -> u64 {
+	hash_str(text) ^ anchor.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+/// Text elements (their address this frame) → their key (`text_key`)
+static TEXT_KEYS: std::sync::LazyLock<Mutex<HashMap<usize, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The key of the text element laid out at `slot` (this frame's address).
+pub fn text_key_of(slot: usize) -> Option<u64> {
+	TEXT_KEYS.try_lock().ok()?.get(&slot).copied()
+}
+
+/// the layout signature whose `Style` the inspector wants (0: none)
+static WANT_STYLE: AtomicU64 = AtomicU64::new(0);
+/// layout signature → Phoenix's own style there (`paint::describe_style`)
+static NATIVE_STYLES: std::sync::LazyLock<Mutex<HashMap<u64, Vec<(String, String)>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// `gpui.style {key}`: Phoenix's own style of the element with this key, as
+/// last laid out (asks for it: the next frame that lays it out records it).
+pub fn style_json(key: u64) -> serde_json::Value {
+	fn find(n: &bd_css::live::Node, key: u64) -> Option<u64> {
+		if n.key == key {
+			return Some(n.layout_sig);
+		}
+		n.children.iter().find_map(|c| find(c, key))
+	}
+	let sig = with_trees(|ts| ts.iter().find_map(|(_, _, t, _, _)| find(t.root(), key)));
+	let Some(sig) = sig else {
+		return serde_json::json!({ "error": "no such element" });
+	};
+	if sig == 0 {
+		return serde_json::json!({ "error": "this element's layout box can't be identified" });
+	}
+	let had = NATIVE_STYLES.lock().ok().and_then(|m| m.get(&sig).cloned());
+	if WANT_STYLE.swap(sig, Ordering::Relaxed) != sig || had.is_none() {
+		nudge_redraw();
+	}
+	match had {
+		Some(d) => serde_json::json!({ "style": d.into_iter().map(|(k, v)| serde_json::json!([k, v])).collect::<Vec<_>>() }),
+		None => serde_json::json!({ "pending": true }),
+	}
+}
+
+/// Where `Window` keeps its text style stack (`Vec<TextStyleRefinement>`):
+/// (pointer field, length field, entry size), off `Window::text_style`'s
+/// code: `ldr xL, [w, #len]`, `cbz xL`, `ldr xP, [w, #len - 8]`, `mov w,
+/// #size`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextStack {
+	pub ptr: usize,
+	pub len: usize,
+	pub size: usize,
+}
+
+pub fn text_stack_fields(code: &[u8]) -> Option<TextStack> {
+	use betterdiscord::arm64::decode_ldr_x_uimm;
+	let w: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+	(0..w.len().saturating_sub(3)).find_map(|i| {
+		let (lt, base, len) = decode_ldr_x_uimm(w[i])?;
+		// cbz xL
+		(w[i + 1] & 0xff00_001f == 0xb400_0000 | lt).then_some(())?;
+		let (_, pbase, ptr) = decode_ldr_x_uimm(w[i + 2])?;
+		// mov wN, #size (movz)
+		let m = w[i + 3];
+		(m & 0xffe0_0000 == 0x5280_0000).then_some(())?;
+		let size = ((m >> 5) & 0xffff) as usize;
+		(pbase == base && ptr + 8 == len && (0x40..0x400).contains(&size)).then_some(TextStack { ptr, len, size })
+	})
+}
+
+/// Where a `TextStyleRefinement` keeps `font_size` (`Option<AbsoluteLength>`:
+/// tag None 2, Pixels 0, Rems 1, then an f32) and `font_weight`
+/// (`Option<FontWeight>`: tag Some 1, then an f32), off `<TextStyle as
+/// Refineable>::refine`: `ldr w, [r, #o]`, `cmp w, #2` / `#1`, a branch,
+/// `ldr s, [r, #o + 4]` (font size comes first, in declared order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextFields {
+	pub size: usize,
+	pub weight: usize,
+	/// `font_family` (`Option<SharedString>`, its tag byte 0xff for None):
+	/// loaded with `ldrb w, [r, #o]!`, then `cmp w, #0xff`
+	pub family: Option<usize>,
+}
+
+pub fn text_fields(code: &[u8], pc: usize) -> Option<TextFields> {
+	use betterdiscord::arm64::{decode_cmp_w_imm, decode_cond19};
+	let w: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+	let ldr_w = |x: u32| (x & 0xffc0_0000 == 0xb940_0000).then(|| (x & 31, (x >> 5) & 31, (((x >> 10) & 0xfff) as usize) << 2));
+	let ldr_s = |x: u32| (x & 0xffc0_0000 == 0xbd40_0000).then(|| ((x >> 5) & 31, (((x >> 10) & 0xfff) as usize) << 2));
+	let (mut size, mut weight, mut family) = (None, None, None);
+	for i in 0..w.len().saturating_sub(3).min(512) {
+		// ldrb wT, [xN, #o]! (pre-indexed), cmp wT, #0xff: the family
+		let x = w[i];
+		if family.is_none() && size.is_none() && x & 0xffe0_0c00 == 0x3840_0c00 && decode_cmp_w_imm(w[i + 1]) == Some((x & 31, 0xff)) {
+			let imm = ((x >> 12) & 0x1ff) as i32;
+			let imm = if imm & 0x100 != 0 { imm - 0x200 } else { imm };
+			if imm > 0 {
+				family = Some(imm as usize);
+			}
+		}
+		let Some((rt, rn, o)) = ldr_w(w[i]) else { continue };
+		let Some((cn, k)) = decode_cmp_w_imm(w[i + 1]) else { continue };
+		if cn != rt || decode_cond19(w[i + 2], pc + (i + 2) * 4).is_none() || ldr_s(w[i + 3]) != Some((rn, o + 4)) {
+			continue;
+		}
+		match k {
+			2 if size.is_none() => size = Some(o),
+			1 if size.is_some() && weight.is_none() => weight = Some(o),
+			_ => {}
+		}
+	}
+	Some(TextFields {
+		size: size?,
+		weight: weight?,
+		family,
+	})
+}
+
+static TEXT_STACK: OnceLock<TextStack> = OnceLock::new();
+static TEXT_FIELDS: OnceLock<TextFields> = OnceLock::new();
+
+/// Put the CSS font of a text about to be laid out into the top of the
+/// window's text style stack; the bytes replaced, to put back after.
+fn set_text_font(window: usize, f: super::paint::FontSet) -> Option<Vec<(usize, [u8; 8])>> {
+	let (st, tf) = (TEXT_STACK.get()?, TEXT_FIELDS.get()?);
+	let word = |a: usize| {
+		let mut b = [0u8; 8];
+		hook::safe_read(a, &mut b).then(|| usize::from_le_bytes(b))
+	};
+	let (ptr, len) = (word(window + st.ptr)?, word(window + st.len)?);
+	if len == 0 || len > 1024 || ptr < 0x1_0000_0000 {
+		return None;
+	}
+	let top = ptr + (len - 1) * st.size;
+	let mut saved = vec![];
+	let mut put = |off: usize, tag: u32, v: f32, ok: &dyn Fn(u32) -> bool| {
+		let mut cur = [0u8; 8];
+		if hook::safe_read(top + off, &mut cur) && ok(u32::from_le_bytes(cur[0..4].try_into().unwrap())) {
+			saved.push((top + off, cur));
+			unsafe {
+				*((top + off) as *mut u32) = tag;
+				*((top + off + 4) as *mut f32) = v;
+			}
+		}
+	};
+	if let Some(px) = f.size {
+		put(tf.size, 0, px, &|t| t <= 2);
+	}
+	if let Some(wt) = f.weight {
+		put(tf.weight, 1, wt, &|t| t <= 1);
+	}
+	// the family, as an inline SharedString (tag = length, bytes at +1),
+	// when the name fits inline; 24 bytes saved and put back whole
+	if let (Some(off), Some((name, len))) = (tf.family, f.family)
+		&& let Some(abi) = ABI.get()
+		&& len as usize <= abi.s.inline_max as usize
+		&& abi.s.inline_off == 1
+	{
+		let mut cur = [0u8; 24];
+		if hook::safe_read(top + off, &mut cur) && (cur[0] == 0xff || cur[0] <= 0x40) {
+			for k in 0..3 {
+				saved.push((top + off + k * 8, cur[k * 8..k * 8 + 8].try_into().unwrap()));
+			}
+			let mut v = [0u8; 24];
+			v[0] = len;
+			v[1..1 + len as usize].copy_from_slice(&name[..len as usize]);
+			unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (top + off) as *mut u8, 24) };
+		}
+	}
+	(!saved.is_empty()).then_some(saved)
 }
 
 /// A component's or view's `render` returned (it runs inside the layout of
@@ -1058,6 +1513,13 @@ fn layout_post(this: usize, _: usize) {
 			&& b.els[i as usize].slot == this
 		{
 			b.layout.pop();
+			if b.text_saved.last().is_some_and(|(r, _)| *r == i)
+				&& let Some((_, saved)) = b.text_saved.pop()
+			{
+				for (a, bytes) in saved {
+					unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), a as *mut u8, 8) };
+				}
+			}
 			// renders that ran inside it and whose element was never laid
 			// out (not one we record): their names go nowhere
 			b.pending.retain(|&(_, _, c)| c != i as usize + 1);
@@ -1065,6 +1527,11 @@ fn layout_post(this: usize, _: usize) {
 			let start = b.nodes_at_start.get(i as usize).copied().unwrap_or(usize::MAX);
 			if b.nodes.len() > start {
 				b.el_node[i as usize] = b.nodes.last().map(|n| n.id);
+				if let Some(n) = b.nodes.last() {
+					b.node_rec.insert(n.id, i);
+					let sig = b.node_sig.get(&n.id).copied().unwrap_or(0);
+					b.els[i as usize].layout_sig = sig;
+				}
 			}
 		}
 	});
@@ -1108,6 +1575,70 @@ fn taffy_pre(regs: &mut hook::Regs, _: usize) {
 	let mut a = [0u64; 8];
 	for (k, v) in a.iter_mut().enumerate() {
 		*v = regs.x[k];
+	}
+	// what the node holds (the id'd elements in it: GPUI ids are stable
+	// across frames) and how many children: its signature, which the tree
+	// keeps. `display: none` from the stylesheet: a node whose signature is
+	// a hidden one leaves layout (its `Style`, passed by reference in x1,
+	// says `Display::None`)
+	if super::paint::has_sheet() {
+		let k = CHILDREN_ARG.lock().ok().and_then(|c| c.locked);
+		let hide = with_build(|b| {
+			// (the element laying it out, by its id; a view without one by its
+			// entity, which stays the same across frames: rows of a list)
+			// (or, with neither, the one around it: a list row's own view
+			// under the row's view)
+			let named = |r: u32| {
+				let rec = b.els.get(r as usize)?;
+				let parts: Vec<&str> = rec.id_path.iter().filter_map(IdPart::name).collect();
+				if !parts.is_empty() {
+					return Some(hash_str(&parts.join("/")));
+				}
+				rec.entity.map(|e| hash_str(&format!("entity:{e}")))
+			};
+			let own = b.layout.iter().rev().take(2).find_map(|&r| named(r));
+			let kids = k.and_then(|k| read_ids(a[k], a[k + 1])).unwrap_or_default();
+			let mut desc: Vec<u64> = kids.iter().filter_map(|id| b.node_desc.get(id)).flatten().copied().collect();
+			desc.extend(own);
+			desc.sort_unstable();
+			desc.dedup();
+			// (a child laid out in an earlier frame (a cached view's), or one
+			// holding such: what it holds isn't known, nor then what this
+			// node holds. No signature: never hidden by mistake)
+			let unsure = kids.iter().any(|id| !b.known_nodes.contains(id) || b.unsure_nodes.contains(id));
+			let size = 1 + kids.iter().map(|id| b.node_size.get(id).copied().unwrap_or(1)).sum::<u32>();
+			// (unsure: by the element laying it out alone, its own id, as
+			// what's in it isn't known; salted, never a full signature)
+			let sig = match (unsure, own) {
+				(false, _) => layout_sig(&desc, kids.len(), size),
+				(true, Some(o)) => layout_sig(&[o], kids.len(), size) ^ 0x5bd1_e995_0000_0001,
+				(true, None) => 0,
+			};
+			let ids: &[u64] = if unsure { own.as_slice() } else { &desc };
+			let hide = sig != 0 && super::paint::layout_hidden(b.window, sig, ids, own);
+			// (the inspector asked for this node's own style: as Phoenix set it,
+			// before BD writes anything)
+			if sig != 0 && WANT_STYLE.load(Ordering::Relaxed) == sig {
+				let d = super::paint::describe_style(regs.x[1] as usize);
+				if let Ok(mut m) = NATIVE_STYLES.lock() {
+					if m.len() > 256 {
+						m.clear();
+					}
+					m.insert(sig, d);
+				}
+			}
+			if sig != 0
+				&& let Some(lb) = super::paint::layout_box(b.window, sig)
+			{
+				super::paint::write_lengths(regs.x[1] as usize, &lb);
+			}
+			b.desc_stack.push((desc, sig, size, unsure));
+			hide
+		})
+		.unwrap_or(false);
+		if hide {
+			super::paint::take_out_of_flow(regs.x[1] as usize);
+		}
 	}
 	with_build(|b| b.taffy_args.push(a));
 }
@@ -1159,7 +1690,21 @@ fn taffy_post(_: usize, _: usize) {
 			}
 		};
 		b.known_nodes.insert(id);
-		b.nodes.push(LayoutNode { id, children });
+		let mut sig = 0;
+		if let Some((desc, s, size, unsure)) = b.desc_stack.pop() {
+			b.node_size.insert(id, size);
+			if unsure {
+				b.unsure_nodes.insert(id);
+			}
+			sig = s;
+			if sig != 0 {
+				b.node_sig.insert(id, sig);
+			}
+			if !desc.is_empty() {
+				b.node_desc.insert(id, desc);
+			}
+		}
+		b.nodes.push(LayoutNode { id, children, sig });
 	});
 }
 
@@ -1171,9 +1716,21 @@ fn taffy_leaf_post(_: usize, _: usize) {
 	let id = hook::last_return() as u64;
 	with_build(|b| {
 		b.known_nodes.insert(id);
-		b.nodes.push(LayoutNode { id, children: vec![] });
+		// (text measured here goes into what its boxes hold: rows with no
+		// ids are told apart by their text; marked, as no id it is)
+		if let Some(t) = b.layout.last().and_then(|&r| b.els.get(r as usize)).and_then(|r| r.text.as_deref()) {
+			b.node_desc.insert(id, vec![hash_str(t) | TEXT_MARK]);
+		}
+		b.nodes.push(LayoutNode {
+			id,
+			children: vec![],
+			sig: 0,
+		});
 	});
 }
+
+/// Marks a text's hash among a layout node's ids (see `taffy_leaf_post`).
+pub const TEXT_MARK: u64 = 1 << 63;
 
 fn noop_pre(_: &mut hook::Regs, _: usize) {}
 
@@ -2034,9 +2591,330 @@ static INVALIDATOR: OnceLock<(usize, usize)> = OnceLock::new();
 /// each window's invalidator handle (the `Rc` inside it: stays put while the
 /// `Window` itself is moved around for drawing)
 static HANDLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// GPUI window → its invalidator handle (the `Rc` inside `WindowInvalidator`)
+static HANDLE_OF: std::sync::LazyLock<Mutex<HashMap<usize, usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+/// `HashMap<EntityId, (), FxBuildHasher>::insert` (GPUI's own, for its
+/// set of dirty views)
+static DIRTY_INSERT: OnceLock<usize> = OnceLock::new();
+static VIEWS_INVALIDATED: AtomicU64 = AtomicU64::new(0);
+
+/// Mark views of `window` dirty, as GPUI's `WindowInvalidator::invalidate_view`
+/// does (inlined in 2233, so done here the same way): take the invalidator's
+/// `RefCell` borrow (only if free), bump its counter (+0x30 into the inner
+/// value), put each entity into its dirty set with GPUI's own `insert`,
+/// give the borrow back, then mark the window dirty. The next frame
+/// renders those views again and replays every other one from cache.
+/// False (nothing done) when anything isn't as expected: the caller then
+/// asks for a full frame instead.
+pub fn invalidate_views(window: usize, entities: &[u64]) -> bool {
+	if entities.is_empty() || std::env::var_os("BD_NO_VIEW_INVALIDATE").is_some() {
+		return false;
+	}
+	let (Some(&insert), Some(&(_, set_dirty))) = (DIRTY_INSERT.get(), INVALIDATOR.get()) else {
+		return false;
+	};
+	// (not inside a draw)
+	if BUILD.with(|b| b.try_borrow().map(|v| !v.is_empty()).unwrap_or(true)) {
+		return false;
+	}
+	let Some(h) = HANDLE_OF.lock().ok().and_then(|m| m.get(&window).copied()) else {
+		return false;
+	};
+	let word = |a: usize| {
+		let mut b = [0u8; 8];
+		hook::safe_read(a, &mut b).then(|| u64::from_le_bytes(b))
+	};
+	// RefCell free, not mid-paint (phase 1, 2), a hashbrown table at +0x18
+	let (Some(flag), Some(phase), Some(ctrl), Some(mask), Some(growth), Some(items)) = (
+		word(h + 0x10),
+		word(h + 0x70),
+		word(h + 0x18),
+		word(h + 0x20),
+		word(h + 0x28),
+		word(h + 0x30),
+	) else {
+		return false;
+	};
+	let phase = phase as u8;
+	let buckets = mask.wrapping_add(1);
+	if flag != 0 || phase == 1 || phase == 2 || ctrl < 0x1_0000 || !buckets.is_power_of_two() || items > buckets || growth > buckets {
+		status(
+			"gpui.view_invalidate",
+			false,
+			format!("not now: borrow {flag:#x}, phase {phase}, set ctrl {ctrl:#x} mask {mask:#x} growth {growth} items {items}"),
+		);
+		return false;
+	}
+	let ins: extern "C" fn(usize, u32, u32) -> u8 = unsafe { std::mem::transmute(insert) };
+	unsafe {
+		*((h + 0x10) as *mut i64) = -1;
+		*((h + 0x48) as *mut u64) += 1;
+	}
+	for &e in entities {
+		ins(h + 0x18, e as u32, (e >> 32) as u32);
+	}
+	unsafe { *((h + 0x10) as *mut i64) = 0 };
+	let f: extern "C" fn(*const usize, bool) = unsafe { std::mem::transmute(set_dirty) };
+	f(&h, true);
+	let n = VIEWS_INVALIDATED.fetch_add(entities.len() as u64, Ordering::Relaxed);
+	if n % 50 == 0 {
+		status(
+			"gpui.view_invalidate",
+			true,
+			format!("views re-rendered for CSS state changes: {}", n + entities.len() as u64),
+		);
+	}
+	true
+}
+
+/// Elements (this frame's address) → the entity of the view they're in
+static VIEW_ENTITY_OF: std::sync::LazyLock<Mutex<HashMap<usize, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The entity of the view the element laid out at `slot` is in.
+pub fn view_entity_of(slot: usize) -> Option<u64> {
+	VIEW_ENTITY_OF.try_lock().ok()?.get(&slot).copied()
+}
 
 /// `Window::content_mask`: (stack length field, stack pointer field) — it
 /// starts `ldr x9, [x0, #len]; cbz x9; ldr x10, [x0, #ptr]`, 16-byte entries.
+/// Where a `Style` keeps `display`, off `Style::to_taffy`: it loads that
+/// byte (`ldrb wY, [x0, #off]`, kept at `[sp, #k]`) and maps it to Taffy's
+/// display through a byte table in a register: `ldr wX, [sp, #k]`, `lsl wS,
+/// wX, #3`, `lsr wD, wT, wS` with wT = 0x04030200 (Block, Flex, Grid, None →
+/// 0, 2, 3, 4).
+pub fn display_field(code: &[u8]) -> Option<usize> {
+	let w: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+	let rd = |x: u32| x & 31;
+	let rn = |x: u32| (x >> 5) & 31;
+	for (i, &x) in w.iter().enumerate() {
+		// movz wT, #0x200 ; movk wT, #0x403, lsl #16
+		if x & 0xffe0_0000 != 0x5280_0000 || (x >> 5) & 0xffff != 0x200 {
+			continue;
+		}
+		let t = rd(x);
+		let Some(j) = (i + 1..(i + 8).min(w.len())).find(|&j| w[j] & 0xffe0_0000 == 0x72a0_0000 && (w[j] >> 5) & 0xffff == 0x403 && rd(w[j]) == t)
+		else {
+			continue;
+		};
+		// lsr wD, wT, wS
+		let Some(s) = (j + 1..(j + 24).min(w.len())).find_map(|k| (w[k] & 0xffe0_fc00 == 0x1ac0_2400 && rn(w[k]) == t).then_some((w[k] >> 16) & 31))
+		else {
+			continue;
+		};
+		// lsl wS, wX, #3 (ubfm wS, wX, #29, #28), shortly before
+		let Some((at, xr)) = (i.saturating_sub(16)..j + 24)
+			.filter(|&k| k < w.len())
+			.find_map(|k| (w[k] & 0xffff_fc00 == 0x531d_7000 && rd(w[k]) == s).then_some((k, rn(w[k]))))
+		else {
+			continue;
+		};
+		// ldr wX, [sp, #k]
+		let Some(slot) = (at.saturating_sub(8)..at)
+			.rev()
+			.find_map(|k| (w[k] & 0xffc0_03e0 == 0xb940_03e0 && rd(w[k]) == xr).then_some((w[k] >> 10) & 0xfff))
+		else {
+			continue;
+		};
+		// str wY, [sp, #k] right after ldrb wY, [x0, #off]
+		for k in 1..at {
+			if w[k] & 0xffc0_03e0 == 0xb900_03e0 && (w[k] >> 10) & 0xfff == slot {
+				let y = rd(w[k]);
+				if let Some(off) = (k.saturating_sub(4)..k)
+					.rev()
+					.find_map(|m| betterdiscord::arm64::decode_ldrb_uimm(w[m]).and_then(|(rt, base, off)| (rt == y && base == 0).then_some(off)))
+				{
+					return Some(off);
+				}
+			}
+		}
+	}
+	None
+}
+
+/// Where a `Style` keeps `position`, off `<Style as Refineable>::refine`
+/// (`code` read from `pc`): it copies the set fields of a refinement in their
+/// declared order (display, visibility, overflow, the scroll flags,
+/// scrollbar width, position, inset, ...), single-byte ones as `ldrb w,
+/// [refinement, #r]`, `cmp w, #none`, a branch, and `strb w, [style, #s]`
+/// (inline, or where the branch goes). `position` is the last single-byte
+/// field before the lengths of `inset` (checked with `cmn w, #2`). The first
+/// field must be `display` at `display` (else: not the code expected).
+pub fn position_field(code: &[u8], pc: usize, display: usize) -> Option<usize> {
+	use betterdiscord::arm64::{decode_cmp_w_imm, decode_cond19, decode_ldrb_uimm};
+	let w: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+	let at = |a: usize| a.checked_sub(pc).map(|o| o / 4).and_then(|i| w.get(i).copied());
+	// (`mov xd, xn` = `orr xd, xzr, xn`)
+	let mov = |x: u32| (x & 0xffe0_ffe0 == 0xaa00_03e0).then(|| (x & 31, (x >> 16) & 31));
+	let strb = |x: u32| (x & 0xffc0_0000 == 0x3900_0000).then(|| (x & 31, (x >> 5) & 31, ((x >> 10) & 0xfff) as usize));
+	let (mut style, mut refinement) = (vec![0u32], vec![1u32]);
+	let mut fields: Vec<usize> = vec![];
+	let mut i = 0;
+	while i < w.len().min(256) {
+		let x = w[i];
+		if let Some((d, n)) = mov(x) {
+			if n == 0 {
+				style.push(d);
+			} else if n == 1 {
+				refinement.push(d);
+			}
+		}
+		// cmn wN, #2 (adds wzr, wN, #2): the inset lengths begin
+		if x & 0xffc0_001f == 0x3100_001f && (x >> 10) & 0xfff == 2 {
+			break;
+		}
+		if let Some((rt, rn, _)) = decode_ldrb_uimm(x)
+			&& refinement.contains(&rn)
+			&& let (Some(c), Some(b)) = (w.get(i + 1), w.get(i + 2))
+			&& decode_cmp_w_imm(*c).is_some_and(|(r, _)| r == rt)
+			&& let Some(t) = decode_cond19(*b, pc + (i + 2) * 4)
+		{
+			// inline: the store follows; else where the branch goes
+			let s = w
+				.get(i + 3)
+				.and_then(|&y| strb(y))
+				.filter(|&(r, b, _)| r == rt && style.contains(&b))
+				.or_else(|| at(t).and_then(strb).filter(|&(r, b, _)| r == rt && style.contains(&b)));
+			if let Some((_, _, off)) = s {
+				fields.push(off);
+			}
+			i += 3;
+			continue;
+		}
+		i += 1;
+	}
+	(fields.first() == Some(&display) && fields.len() >= 3).then(|| *fields.last().unwrap())
+}
+
+/// Where a `Style` keeps its lengths (each 8 bytes: a tag, Pixels 0, Rems
+/// 1, Fraction 2, `Length::Auto` -1, and an f32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutFields {
+	pub size: [usize; 2],
+	pub min: [usize; 2],
+	pub max: [usize; 2],
+	/// top, right, bottom, left
+	pub margin: [usize; 4],
+	pub padding: [usize; 4],
+	/// column (width), row (height)
+	pub gap: [usize; 2],
+}
+
+/// The lengths `<Style as Refineable>::refine` copies, in declared order:
+/// each `ldr wT, [refinement, #r]`, `cmn wT, #k` (k 2: an `Option<Length>`,
+/// k 1: an `Option<DefiniteLength>`), a branch, and `ldr x, [refinement,
+/// #r]`, `str x, [style, #s]` (inline, or where the branch goes). Expected:
+/// inset ×4, size ×2, min ×2, max ×2, margin ×4 (k 2), padding ×4, gap ×2
+/// (k 1), each run 8 apart.
+pub fn layout_fields(code: &[u8], pc: usize) -> Option<LayoutFields> {
+	let w: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+	let ldr_w = |x: u32| (x & 0xffc0_0000 == 0xb940_0000).then(|| (x & 31, (x >> 5) & 31, (((x >> 10) & 0xfff) as usize) << 2));
+	let cmn = |x: u32| (x & 0xffc0_001f == 0x3100_001f).then(|| ((x >> 5) & 31, (x >> 10) & 0xfff));
+	let str_x = |x: u32| (x & 0xffc0_0000 == 0xf900_0000).then(|| (x & 31, (x >> 5) & 31, (((x >> 10) & 0xfff) as usize) << 3));
+	let copy_at = |i: usize, r: usize| -> Option<usize> {
+		let (rt, _, off) = betterdiscord::arm64::decode_ldr_x_uimm(*w.get(i)?)?;
+		let (st, _, s) = str_x(*w.get(i + 1)?)?;
+		(off == r && st == rt).then_some(s)
+	};
+	let mut found: Vec<(usize, u32)> = vec![];
+	for i in 0..w.len().saturating_sub(4).min(1024) {
+		let Some((rt, rn, r)) = ldr_w(w[i]) else { continue };
+		let Some((cn, k)) = cmn(w[i + 1]) else { continue };
+		if cn != rt || !(k == 1 || k == 2) || rn == 31 {
+			continue;
+		}
+		let Some(t) = betterdiscord::arm64::decode_cond19(w[i + 2], pc + (i + 2) * 4) else {
+			continue;
+		};
+		let s = copy_at(i + 3, r).or_else(|| t.checked_sub(pc).and_then(|o| copy_at(o / 4, r)));
+		if let Some(s) = s
+			&& !found.iter().any(|&(f, _)| f == s)
+		{
+			found.push((s, k));
+		}
+	}
+	// (the first run of 14 Option<Length>s 8 apart, then 6 DefiniteLengths)
+	let start = (0..found.len()).find(|&i| {
+		found.len() >= i + 20
+			&& (0..14).all(|j| found[i + j].1 == 2 && (j == 0 || j == 10 || found[i + j].0 == found[i + j - 1].0 + 8))
+			&& (14..20).all(|j| found[i + j].1 == 1 && (j == 14 || j == 18 || found[i + j].0 == found[i + j - 1].0 + 8))
+	})?;
+	let f = |j: usize| found[start + j].0;
+	Some(LayoutFields {
+		size: [f(4), f(5)],
+		min: [f(6), f(7)],
+		max: [f(8), f(9)],
+		margin: [f(10), f(11), f(12), f(13)],
+		padding: [f(14), f(15), f(16), f(17)],
+		gap: [f(18), f(19)],
+	})
+}
+
+/// Where a `Style` keeps its flex settings: `align_items`, `align_self`,
+/// `align_content`, `justify_content` (bytes: Taffy's variant, None 0xff),
+/// `flex_direction` (Row 0, Column 1, RowReverse 2, ColumnReverse 3),
+/// `flex_grow`, `flex_shrink` (f32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlexFields {
+	pub align: [usize; 4],
+	pub direction: usize,
+	pub grow: usize,
+	pub shrink: usize,
+}
+
+/// Off `<Style as Refineable>::refine`: its single-byte copies (`ldrb w,
+/// [refinement, #r]`, `cmp w, #0xff`, `b.eq`, `strb w, [style, #s]`) hold a
+/// run of four at consecutive offsets (the alignments, in declared order);
+/// `flex_direction` is the byte copied next; then come the two `Option<f32>`s
+/// (`ldr w, [r]`, `cmp w, #1`, a branch, `ldr s, [r + 4]`, `str s, [style,
+/// #s]`): grow, shrink.
+pub fn flex_fields(code: &[u8], pc: usize) -> Option<FlexFields> {
+	use betterdiscord::arm64::{decode_cmp_w_imm, decode_cond19, decode_ldrb_uimm};
+	let w: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+	let strb = |x: u32| (x & 0xffc0_0000 == 0x3900_0000).then(|| (x & 31, ((x >> 10) & 0xfff) as usize));
+	let ldr_w = |x: u32| (x & 0xffc0_0000 == 0xb940_0000).then(|| (x & 31, (x >> 5) & 31, (((x >> 10) & 0xfff) as usize) << 2));
+	let ldr_s = |x: u32| (x & 0xffc0_0000 == 0xbd40_0000).then(|| (x & 31, (((x >> 10) & 0xfff) as usize) << 2));
+	let str_s = |x: u32| (x & 0xffc0_0000 == 0xbd00_0000).then(|| (x & 31, (((x >> 10) & 0xfff) as usize) << 2));
+	let n = w.len().saturating_sub(3).min(1024);
+	let (mut bytes, mut floats) = (vec![], vec![]);
+	for i in 0..n {
+		if let Some((rt, rn, _)) = decode_ldrb_uimm(w[i])
+			&& rn != 31
+			&& decode_cmp_w_imm(w[i + 1]) == Some((rt, 0xff))
+			&& decode_cond19(w[i + 2], pc + (i + 2) * 4).is_some()
+			&& let Some((st, s)) = w.get(i + 3).and_then(|&x| strb(x))
+			&& st == rt
+		{
+			bytes.push((i, s));
+		}
+		if let Some((rt, rn, r)) = ldr_w(w[i])
+			&& rn != 31
+			&& decode_cmp_w_imm(w[i + 1]) == Some((rt, 1))
+			&& let Some(t) = decode_cond19(w[i + 2], pc + (i + 2) * 4)
+		{
+			let copy = |k: usize| -> Option<usize> {
+				let (lt, off) = ldr_s(*w.get(k)?)?;
+				let (st, s) = str_s(*w.get(k + 1)?)?;
+				(off == r + 4 && lt == st).then_some(s)
+			};
+			if let Some(s) = copy(i + 3).or_else(|| t.checked_sub(pc).and_then(|o| copy(o / 4))) {
+				floats.push((i, s));
+			}
+		}
+	}
+	let run = (0..bytes.len().saturating_sub(3)).find(|&k| (1..4).all(|j| bytes[k + j].1 == bytes[k].1 + j))?;
+	let end = bytes[run + 3].0;
+	let align = [bytes[run].1, bytes[run + 1].1, bytes[run + 2].1, bytes[run + 3].1];
+	let &(di, direction) = bytes.iter().find(|&&(i, s)| i > end && !align.contains(&s))?;
+	let mut after = floats.iter().filter(|&&(i, _)| i > di);
+	let (&(_, grow), &(_, shrink)) = (after.next()?, after.next()?);
+	Some(FlexFields {
+		align,
+		direction,
+		grow,
+		shrink,
+	})
+}
+
 fn content_mask_fields(f: usize) -> Option<(usize, usize)> {
 	let mut code = [0u8; 12];
 	if !hook::safe_read(f, &mut code) {
@@ -2240,6 +3118,7 @@ pub fn wire() -> Vec<devtools_protocol::GpuiWindow> {
 				let s = t.stats;
 				let gw = devtools_protocol::GpuiWindow {
 					ns_window: None,
+					title: None,
 					ordinal: *ordinal,
 					frame: s.frames,
 					elements: t.len(),
@@ -2257,6 +3136,10 @@ pub fn wire() -> Vec<devtools_protocol::GpuiWindow> {
 	// outside the lock: asks the main thread
 	for (w, gw) in &mut out {
 		gw.ns_window = super::gpui::ns_window_for(*w).map(|x| x as u64);
+		gw.title = gw
+			.ns_window
+			.and_then(|ns| super::gpui::window_title(ns as usize))
+			.filter(|t| !t.trim().is_empty());
 	}
 	out.into_iter().map(|(_, g)| g).collect()
 }
@@ -2297,4 +3180,222 @@ pub fn flat_for_ns_window(ns_window: usize) -> Vec<([f32; 4], usize, devtools_pr
 		}
 	});
 	out
+}
+
+#[cfg(test)]
+mod display_field_tests {
+	fn bytes(w: &[u32]) -> Vec<u8> {
+		w.iter().flat_map(|x| x.to_le_bytes()).collect()
+	}
+	const NOP: u32 = 0xd503_201f;
+
+	/// as in Phoenix 2233's `Style::to_taffy`
+	#[test]
+	fn reads_display_off_the_taffy_table() {
+		let code = [
+			0x3949_bc08, // ldrb w8, [x0, #0x26f]
+			0xb900_83e8, // str w8, [sp, #0x80]
+			NOP,
+			NOP,
+			0xb940_83ec, // ldr w12, [sp, #0x80]
+			0x531d_718c, // lsl w12, w12, #3
+			0x5280_400d, // mov w13, #0x200
+			0x72a0_806d, // movk w13, #0x403, lsl #16
+			NOP,
+			0x1acc_25ac, // lsr w12, w13, w12
+		];
+		assert_eq!(super::display_field(&bytes(&code)), Some(0x26f));
+	}
+
+	/// as in Phoenix 2233's `<Style as Refineable>::refine`
+	#[test]
+	fn reads_position_off_refine() {
+		let main: [u32; 46] = [
+			0xd101_83ff,
+			0xa902_5ff8,
+			0xa903_57f6,
+			0xa904_4ff4,
+			0xa905_7bfd,
+			0x9101_43fd,
+			0xaa01_03f4,
+			0xaa00_03f3,
+			0x3949_dc28,
+			0x7103_fd1f,
+			0x5400_0040,
+			0x3909_be68,
+			0x3949_ca88,
+			0x7100_091f,
+			0x5400_0040,
+			0x3909_aa68,
+			0x3949_c288,
+			0x7103_fd1f,
+			0x5400_0040,
+			0x3909_a268,
+			0x3949_c688,
+			0x7103_fd1f,
+			0x5400_0040,
+			0x3909_a668,
+			0xb941_0a88,
+			0x7100_091f,
+			0x5400_17c1,
+			0x3949_ce88,
+			0x7100_091f,
+			0x5400_1821,
+			0x3949_d288,
+			0x7100_091f,
+			0x5400_1841,
+			0x3949_d688,
+			0x7100_091f,
+			0x5400_1861,
+			0xb941_ca88,
+			0x3100_091f,
+			0x5400_1881,
+			0xb941_d288,
+			0x3100_091f,
+			0x5400_18c1,
+			0xb941_da88,
+			0x3100_091f,
+			0x5400_1901,
+			0xb941_e288,
+		];
+		let base = 0x1_0821_f620usize;
+		let mut code = vec![NOP; (0x1_0821_f9c8 - base) / 4];
+		code[..main.len()].copy_from_slice(&main);
+		// the out-of-line stores (at 0x...f998, f9a8, f9b8)
+		for (a, x) in [
+			(0x1_0821_f998usize, 0x3909_ae68u32),
+			(0x1_0821_f9a8, 0x3909_b268),
+			(0x1_0821_f9b8, 0x3909_b668),
+		] {
+			code[(a - base) / 4] = x;
+		}
+		assert_eq!(super::position_field(&bytes(&code), base, 0x26f), Some(0x26d));
+		// (another display: not the code expected)
+		assert_eq!(super::position_field(&bytes(&code), base, 0x270), None);
+	}
+
+	/// `refine`'s length copies (inline form): `ldr w8, [x20, #r]`, `cmn w8,
+	/// #k`, `b.eq` past the copy, `ldr x8, [x20, #r]`, `str x8, [x19, #s]`
+	fn length_copy(r: usize, k: u32, s: usize) -> [u32; 5] {
+		[
+			0xb940_0000 | (((r / 4) as u32) << 10) | (20 << 5) | 8,
+			0x3100_001f | (k << 10) | (8 << 5),
+			0x5400_0000 | (3 << 5),
+			0xf940_0000 | (((r / 8) as u32) << 10) | (20 << 5) | 8,
+			0xf900_0000 | (((s / 8) as u32) << 10) | (19 << 5) | 8,
+		]
+	}
+
+	/// as in Phoenix 2233's `<Style as Refineable>::refine`
+	#[test]
+	fn reads_lengths_off_refine() {
+		let mut code: Vec<u32> = vec![NOP; 4];
+		let fields: Vec<(u32, usize)> = (0..14)
+			.map(|j| (2, 0x1b8 + j * 8))
+			.chain((0..4).map(|j| (1, 0x140 + j * 8)))
+			.chain((0..2).map(|j| (1, 0x160 + j * 8)))
+			.collect();
+		for (n, &(k, s)) in fields.iter().enumerate() {
+			code.extend(length_copy(0x100 + n * 8, k, s));
+			if n == 13 {
+				// (other fields between margin and padding)
+				code.extend([NOP; 3]);
+			}
+		}
+		let f = super::layout_fields(&bytes(&code), 0x1_0000_0000).expect("recognised");
+		assert_eq!(f.size, [0x1d8, 0x1e0]);
+		assert_eq!(f.min, [0x1e8, 0x1f0]);
+		assert_eq!(f.max, [0x1f8, 0x200]);
+		assert_eq!(f.margin, [0x208, 0x210, 0x218, 0x220]);
+		assert_eq!(f.padding, [0x140, 0x148, 0x150, 0x158]);
+		assert_eq!(f.gap, [0x160, 0x168]);
+		// (a field missing: not the code expected)
+		let short: Vec<u32> = code[..code.len() - 5].to_vec();
+		assert_eq!(super::layout_fields(&bytes(&short), 0x1_0000_0000), None);
+	}
+
+	/// `refine`'s byte copy: `ldrb w8, [x20, #r]`, `cmp w8, #0xff`, `b.eq`
+	/// past it, `strb w8, [x19, #s]`
+	fn byte_copy(r: u32, s: u32) -> [u32; 4] {
+		[
+			0x3940_0000 | (r << 10) | (20 << 5) | 8,
+			0x7103_fd1f,
+			0x5400_0040,
+			0x3900_0000 | (s << 10) | (19 << 5) | 8,
+		]
+	}
+
+	/// its `Option<f32>` copy: `ldr w8, [x20, #r]`, `cmp w8, #1`, `b.ne` past
+	/// it, `ldr s0, [x20, #r + 4]`, `str s0, [x19, #s]`
+	fn float_copy(r: u32, s: u32) -> [u32; 5] {
+		[
+			0xb940_0000 | ((r / 4) << 10) | (20 << 5) | 8,
+			0x7100_051f,
+			0x5400_0061,
+			0xbd40_0000 | (((r + 4) / 4) << 10) | (20 << 5),
+			0xbd00_0000 | ((s / 4) << 10) | (19 << 5),
+		]
+	}
+
+	#[test]
+	fn reads_flex_settings_off_refine() {
+		let mut code: Vec<u32> = vec![NOP; 2];
+		code.extend(byte_copy(0x277, 0x26f));
+		for k in 0..4 {
+			code.extend(byte_copy(0x279 + k, 0x271 + k));
+		}
+		code.extend([NOP; 4]);
+		code.extend(byte_copy(0x276, 0x270));
+		code.extend(float_copy(0xf0, 0x260));
+		code.extend(float_copy(0xf8, 0x264));
+		let f = super::flex_fields(&bytes(&code), 0x1_0000_0000).expect("recognised");
+		assert_eq!(f.align, [0x271, 0x272, 0x273, 0x274]);
+		assert_eq!(f.direction, 0x270);
+		assert_eq!((f.grow, f.shrink), (0x260, 0x264));
+	}
+
+	/// as in Phoenix 2233's `Window::text_style`
+	#[test]
+	fn reads_the_text_style_stack() {
+		let code = [NOP, 0xf952_f688, 0xb400_0148, 0xf952_f294, 0x5280_1a09, NOP];
+		let st = super::text_stack_fields(&bytes(&code)).expect("recognised");
+		assert_eq!((st.ptr, st.len, st.size), (0x25e0, 0x25e8, 0xd0));
+	}
+
+	/// as in Phoenix 2233's `<TextStyle as Refineable>::refine`
+	#[test]
+	fn reads_font_fields_off_text_refine() {
+		let code = [
+			0xaa00_03e0 | 20, // mov x0, x20
+			0x3846_0c08,      // ldrb w8, [x0, #0x60]!
+			0x7103_fd1f,      // cmp w8, #0xff
+			0x5400_0040,      // b.eq
+			NOP,
+			0xb940_3a88, // ldr w8, [x20, #0x38]
+			0x7100_091f, // cmp w8, #2
+			0x5400_0080, // b.eq
+			0xbd40_3e80, // ldr s0, [x20, #0x3c]
+			0xb900_3268,
+			0xbd00_3660,
+			0xb940_5a88, // ldr w8, [x20, #0x58]
+			0x3100_051f, // cmn w8, #1
+			0x5400_0060,
+			0xf940_2e88,
+			0xf900_1e68,
+			0xb940_3288, // ldr w8, [x20, #0x30]
+			0x7100_051f, // cmp w8, #1
+			0x5400_0061, // b.ne
+			0xbd40_3680, // ldr s0, [x20, #0x34]
+			0xbd00_c260,
+			NOP,
+		];
+		let f = super::text_fields(&bytes(&code), 0x1_0000_0000).expect("recognised");
+		assert_eq!((f.size, f.weight, f.family), (0x38, 0x30, Some(0x60)));
+	}
+
+	#[test]
+	fn no_table_no_offset() {
+		let code = [0x3949_bc08, 0xb900_83e8, 0xb940_83ec, 0x531d_718c, NOP, 0x1acc_25ac];
+		assert_eq!(super::display_field(&bytes(&code)), None);
+	}
 }

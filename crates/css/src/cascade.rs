@@ -10,7 +10,7 @@ use crate::var::{resolve_customs, substitute};
 use cssparser::ToCss;
 use selectors::context::{MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode, SelectorCaches};
 use selectors::matching::matches_selector;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Where a stylesheet comes from, lowest priority first (user decision,
@@ -49,6 +49,8 @@ struct Sheet {
 #[derive(Clone)]
 struct CompiledRule {
 	selector: Selector,
+	/// the names its selector needs on ancestors (Bloom filter fast reject)
+	hashes: selectors::parser::AncestorHashes,
 	selector_text: String,
 	specificity: u32,
 	decls: Arc<Vec<Declaration>>,
@@ -95,8 +97,103 @@ pub struct StyleEngine {
 	renames: Renames,
 	media: MediaContext,
 	rules: Vec<CompiledRule>,
+	/// `rules` by the key their rightmost compound needs (see `RuleBuckets`)
+	buckets: RuleBuckets,
 	layer_names: Vec<String>,
 	pub root_font_size: f32,
+}
+
+/// Every name on `node`'s ancestors (tag, id, classes), for the selectors'
+/// Bloom filter: a rule needing an ancestor none of them has is rejected
+/// without walking up. None when an ancestor can't list its classes.
+fn ancestor_bloom<N: StyleNode>(node: N) -> Option<Box<selectors::bloom::BloomFilter>> {
+	use crate::selector::hash;
+	use selectors::bloom::BLOOM_HASH_MASK;
+	let mut f = Box::new(selectors::bloom::BloomFilter::new());
+	let mut at = node.parent();
+	while let Some(a) = at {
+		f.insert_hash(hash(a.tag()) & BLOOM_HASH_MASK);
+		if let Some(id) = a.id() {
+			f.insert_hash(hash(id) & BLOOM_HASH_MASK);
+		}
+		for c in a.class_list()? {
+			f.insert_hash(hash(c) & BLOOM_HASH_MASK);
+		}
+		at = a.parent();
+	}
+	Some(f)
+}
+
+/// Rules grouped by what the element they match must have, from the
+/// rightmost compound of their selector: an id, else a class, else a tag;
+/// rules with none of these (`*`, `[attr]`, `:hover` alone, `:is(...)`)
+/// are tested on every element. An element then tests only the rules of its
+/// own id, classes and tag (as browsers do), not the whole sheet.
+#[derive(Default)]
+struct RuleBuckets {
+	by_id: HashMap<String, Vec<u32>>,
+	by_class: HashMap<String, Vec<u32>>,
+	by_tag: HashMap<String, Vec<u32>>,
+	any: Vec<u32>,
+}
+
+impl RuleBuckets {
+	fn build(rules: &[CompiledRule]) -> Self {
+		use selectors::parser::Component;
+		let mut b = RuleBuckets::default();
+		for (i, r) in rules.iter().enumerate() {
+			let (mut id, mut class, mut tag) = (None, None, None);
+			for c in r.selector.iter() {
+				match c {
+					Component::ID(a) => id = id.or(Some(a.as_ref().to_owned())),
+					Component::Class(a) => class = class.or(Some(a.as_ref().to_owned())),
+					Component::LocalName(l) => tag = tag.or(Some(l.lower_name.as_ref().to_owned())),
+					_ => {}
+				}
+			}
+			let i = i as u32;
+			match (id, class, tag) {
+				(Some(k), ..) => b.by_id.entry(k).or_default().push(i),
+				(None, Some(k), _) => b.by_class.entry(k).or_default().push(i),
+				(None, None, Some(k)) => b.by_tag.entry(k).or_default().push(i),
+				_ => b.any.push(i),
+			}
+		}
+		b
+	}
+
+	/// Indices of the rules `node` could match, in sheet order.
+	fn candidates<N: StyleNode>(&self, node: N) -> Vec<u32> {
+		let mut c: Vec<u32> = self.any.clone();
+		if let Some(id) = node.id()
+			&& let Some(v) = self.by_id.get(id)
+		{
+			c.extend(v);
+		}
+		match node.class_list() {
+			Some(classes) => {
+				for k in classes {
+					if let Some(v) = self.by_class.get(k.as_str()) {
+						c.extend(v);
+					}
+				}
+			}
+			// (a node that can't list its classes: ask for each)
+			None => {
+				for (k, v) in &self.by_class {
+					if node.has_class(k) {
+						c.extend(v);
+					}
+				}
+			}
+		}
+		if let Some(v) = self.by_tag.get(node.tag()) {
+			c.extend(v);
+		}
+		c.sort_unstable();
+		c.dedup();
+		c
+	}
 }
 
 impl Default for StyleEngine {
@@ -113,6 +210,7 @@ impl StyleEngine {
 			renames: Renames::new(),
 			media: MediaContext::default(),
 			rules: vec![],
+			buckets: RuleBuckets::default(),
 			layer_names: vec![],
 			root_font_size: 16.0,
 		}
@@ -198,6 +296,7 @@ impl StyleEngine {
 			let prefix = format!("{}:", id.0);
 			self.flatten(&rules, origin, id, None, &prefix, &mut order);
 		}
+		self.buckets = RuleBuckets::build(&self.rules);
 	}
 
 	fn layer_rank(&mut self, full: &str) -> u32 {
@@ -235,6 +334,7 @@ impl StyleEngine {
 						let mut text = String::new();
 						let _ = sel.to_css(&mut text);
 						self.rules.push(CompiledRule {
+							hashes: selectors::parser::AncestorHashes::new(sel, QuirksMode::NoQuirks),
 							selector: sel.clone(),
 							selector_text: text,
 							specificity: sel.specificity(),
@@ -283,18 +383,21 @@ impl StyleEngine {
 
 	fn matching<N: StyleNode>(&self, node: N, media: &MediaContext) -> Vec<&CompiledRule> {
 		let mut caches = SelectorCaches::default();
+		let bloom = ancestor_bloom(node);
 		let mut ctx: MatchingContext<BdImpl> = MatchingContext::new(
 			MatchingMode::Normal,
-			None,
+			bloom.as_deref(),
 			&mut caches,
 			QuirksMode::NoQuirks,
 			NeedsSelectorFlags::No,
 			MatchingForInvalidation::No,
 		);
-		self.rules
-			.iter()
+		self.buckets
+			.candidates(node)
+			.into_iter()
+			.map(|i| &self.rules[i as usize])
 			.filter(|r| r.media.iter().all(|m| m.matches(media)))
-			.filter(|r| matches_selector(&r.selector, 0, None, El(node), &mut ctx))
+			.filter(|r| matches_selector(&r.selector, 0, Some(&r.hashes), El(node), &mut ctx))
 			.collect()
 	}
 

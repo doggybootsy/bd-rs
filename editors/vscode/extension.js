@@ -21,6 +21,10 @@ const pending = new Map();
 /** shadow fsPath -> svelte Uri */
 const bySha = new Map();
 let diagnostics;
+/** Markup syntax errors (`bd ide-gen` couldn't parse the file), per .svelte. */
+let syntaxDiagnostics;
+/** .svelte fsPaths with a syntax error now: their rust-analyzer ones are stale. */
+const broken = new Set();
 /** "bd-svelte" in the Output panel (and the extension host's log folder). */
 let log = { info() {}, warn() {} };
 
@@ -50,8 +54,10 @@ function regen(doc) {
 			}
 			if (r.error || !r.map) {
 				log.info(`bd ide-gen: ${r.error || "no map"} (${key})`);
+				showSyntaxError(doc, r.error);
 				return resolve(cur); // syntax error mid-edit
 			}
+			clearSyntaxError(doc);
 			r.version = version;
 			shadows.set(key, r);
 			writeMap(key, r);
@@ -62,6 +68,107 @@ function regen(doc) {
 	});
 	pending.set(key, { version, promise });
 	return promise;
+}
+
+/** Elements with no closing tag (the compiler's `VOID`). */
+const VOID_TAGS = new Set(["input", "img"]);
+
+/**
+ * The text before `offset` is inside `<script>`/`<style>`, or inside an
+ * unclosed `{` (an expression or block tag): no markup there.
+ */
+function inCodeAt(text, offset) {
+	const before = text.slice(0, offset);
+	const lastOpen = (tag) => before.lastIndexOf(`<${tag}`);
+	for (const tag of ["script", "style"]) {
+		const o = lastOpen(tag);
+		if (o >= 0 && before.indexOf(`</${tag}>`, o) < 0) return true;
+	}
+	let depth = 0;
+	let quote = null;
+	for (let i = 0; i < before.length; i++) {
+		const c = before[i];
+		if (quote) {
+			if (c === quote && before[i - 1] !== "\\") quote = null;
+		} else if (depth > 0 && (c === '"' || c === "'")) {
+			quote = c;
+		} else if (c === "{") {
+			depth++;
+		} else if (c === "}" && depth > 0) {
+			depth--;
+		}
+	}
+	return depth > 0;
+}
+
+/**
+ * Typing the `>` that ends an opening tag (`<div class="x">`) puts its
+ * closing tag after the cursor, as HTML editors do. Not for `/>`, closing
+ * tags, void elements, or inside code (`<script>`, `<style>`, `{…}`).
+ */
+function autoCloseTag(e) {
+	if (e.contentChanges.length !== 1 || e.reason) return;
+	const ch = e.contentChanges[0];
+	if (ch.text !== ">" || ch.rangeLength !== 0) return;
+	const doc = e.document;
+	const editor = vscode.window.activeTextEditor;
+	if (!editor || editor.document !== doc) return;
+	const end = doc.offsetAt(ch.range.start) + 1;
+	const text = doc.getText();
+	// the opening tag the `>` ends: `<name` + attributes (braces and quotes
+	// balanced) up to here, on any number of lines
+	const start = text.lastIndexOf("<", end - 1);
+	if (start < 0) return;
+	const tagText = text.slice(start, end);
+	const m = /^<([A-Za-z][\w.:-]*)([\s\S]*)>$/.exec(tagText);
+	if (!m || VOID_TAGS.has(m[1]) || m[2].trimEnd().endsWith("/")) return;
+	const attrs = m[2];
+	let braces = 0;
+	let quote = null;
+	for (const c of attrs) {
+		if (quote) {
+			if (c === quote) quote = null;
+		} else if (c === '"' || c === "'") quote = c;
+		else if (c === "{") braces++;
+		else if (c === "}") braces--;
+	}
+	// (a `>` inside an attribute value or an expression: not the tag's end)
+	if (braces !== 0 || quote) return;
+	if (inCodeAt(text, start)) return;
+	const close = `</${m[1]}>`;
+	const pos = doc.positionAt(end);
+	editor.insertSnippet(new vscode.SnippetString(`$0${close}`), pos, { undoStopBefore: false, undoStopAfter: false });
+}
+
+/**
+ * `bd ide-gen`'s error ("line:col: message", 1-based) as a squiggle on the
+ * .svelte: on the word there (else the character). The rust-analyzer
+ * diagnostics, from the last version that parsed, are hidden meanwhile.
+ */
+function showSyntaxError(doc, error) {
+	if (!syntaxDiagnostics || !error) return;
+	const m = /^(\d+):(\d+):\s*([\s\S]*)$/.exec(error);
+	let range;
+	let message = error;
+	if (m) {
+		const line = Math.min(Math.max(parseInt(m[1], 10) - 1, 0), doc.lineCount - 1);
+		const col = Math.max(parseInt(m[2], 10) - 1, 0);
+		const pos = new vscode.Position(line, Math.min(col, doc.lineAt(line).text.length));
+		range = doc.getWordRangeAtPosition(pos, /[<{][#\/:]?[\w.-]*|[\w-]+/) || new vscode.Range(pos, pos.translate(0, 1));
+		message = m[3];
+	} else {
+		range = new vscode.Range(0, 0, 0, 1);
+	}
+	const d = new vscode.Diagnostic(range, message, vscode.DiagnosticSeverity.Error);
+	d.source = "bd-svelte";
+	syntaxDiagnostics.set(doc.uri, [d]);
+	broken.add(doc.uri.fsPath);
+	diagnostics.delete(doc.uri);
+}
+
+function clearSyntaxError(doc) {
+	if (!syntaxDiagnostics) return;
+	if (broken.delete(doc.uri.fsPath)) syntaxDiagnostics.delete(doc.uri);
 }
 
 /** The shadow file as an open document holding `r.code` (rust-analyzer sees open documents' text). */
@@ -455,6 +562,13 @@ exports.activate = (ctx) => {
 	ctx.subscriptions.push(log);
 	diagnostics = vscode.languages.createDiagnosticCollection("bd-svelte");
 	ctx.subscriptions.push(diagnostics);
+	syntaxDiagnostics = vscode.languages.createDiagnosticCollection("bd-svelte syntax");
+	ctx.subscriptions.push(syntaxDiagnostics);
+	ctx.subscriptions.push(
+		vscode.workspace.onDidCloseTextDocument((doc) => {
+			if (broken.delete(doc.uri.fsPath)) syntaxDiagnostics.delete(doc.uri);
+		}),
+	);
 
 	// rust-analyzer also reports on the shadow files themselves (they must stay open
 	// for unsaved text to count). `.bd-ui` is in `files.exclude`; turn on the Problems
@@ -612,7 +726,7 @@ exports.activate = (ctx) => {
 		vscode.languages.onDidChangeDiagnostics((e) => {
 			for (const uri of e.uris) {
 				const svelte = bySha.get(uri.fsPath);
-				if (!svelte) continue;
+				if (!svelte || broken.has(svelte.fsPath)) continue;
 				const r = shadows.get(svelte.fsPath);
 				const sdoc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);
 				const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === svelte.fsPath);
@@ -637,6 +751,7 @@ exports.activate = (ctx) => {
 	ctx.subscriptions.push(
 		vscode.workspace.onDidChangeTextDocument((e) => {
 			if (e.document.languageId !== "bd-svelte") return;
+			autoCloseTag(e);
 			clearTimeout(timer);
 			timer = setTimeout(async () => {
 				const r = await regen(e.document);

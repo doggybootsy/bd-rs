@@ -221,6 +221,9 @@ pub struct GpuiWindow {
 	/// (when the runtime could tie them together)
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub ns_window: Option<u64>,
+	/// the window's title (`NSWindow.title`), when it has one
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub title: Option<String>,
 	/// order in which BD first saw the window this session
 	pub ordinal: u32,
 	/// frames drawn for this window so far

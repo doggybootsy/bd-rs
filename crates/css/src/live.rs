@@ -64,6 +64,9 @@ pub struct Record {
 	/// keeps itself lays out its visible items this way every frame; they
 	/// replace its children.
 	pub parent_slot: Option<usize>,
+	/// signature of its own layout node (what it holds), 0: none. Ties a
+	/// node of the tree to the layout node of a later frame
+	pub layout_sig: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,6 +96,8 @@ pub struct Node {
 	pub outer_scopes: Vec<u64>,
 	/// what a text element draws (inspector display)
 	pub text: Option<String>,
+	/// its layout node's signature (see [`Record::layout_sig`])
+	pub layout_sig: u64,
 	pub children: Vec<Node>,
 }
 
@@ -252,7 +257,26 @@ impl LiveTree {
 		} else if !tops.is_empty() {
 			self.stats.partial += 1;
 			let mut patched = false;
-			for mut t in tops {
+			// (a frame's top that is only a layout box around what was drawn,
+			// with no name or id to place it by: what is in it goes in on its
+			// own, each where it is found)
+			let mut placed_tops = vec![];
+			let mut todo = tops;
+			while let Some(t) = todo.pop() {
+				let bare = t.identity.kind == ElementKind::Box
+					&& t.identity.id_path.is_empty()
+					&& t.identity.views.is_empty()
+					&& t.identity.components.is_empty()
+					&& t.identity.elements.is_empty()
+					&& !t.children.is_empty();
+				if bare && self.locate(&t).is_none() {
+					todo.extend(t.children);
+				} else {
+					placed_tops.push(t);
+				}
+			}
+			placed_tops.reverse();
+			for mut t in placed_tops {
 				let Some(path) = self.locate(&t) else {
 					// new id'd subtree: its id path says where it belongs
 					if let Some(parent) = self.id_parent(&t.identity.id_path) {
@@ -404,11 +428,17 @@ impl LiveTree {
 				}
 			}
 		}
+		// (an element prepainted where it was laid out before: it moved. Its
+		// address can be another element's by now, as GPUI reuses its arena:
+		// only a node of the same size takes the new place)
 		for &(slot, b) in &frame.moved {
 			if let Some(path) = self.index.get(&slot).cloned() {
 				if let Some((_, n)) = at_mut(&mut self.root, &path) {
-					n.bounds = Some(b);
-					self.stats.moved += 1;
+					// (or collapsed: `display: none` took it out of layout)
+					if n.bounds.is_none_or(|o| (o[2] - b[2]).abs() < 1.0 && (o[3] - b[3]).abs() < 1.0) || b[2] <= 0.0 || b[3] <= 0.0 {
+						n.bounds = Some(b);
+						self.stats.moved += 1;
+					}
 				}
 			}
 		}
@@ -420,7 +450,23 @@ impl LiveTree {
 		(!t.identity.id_path.is_empty())
 			.then(|| self.by_id.get(&t.identity.id_path))
 			.flatten()
-			.or_else(|| self.index.get(&t.slot))
+			.or_else(|| {
+				// (by address only where the node there is this element: about
+				// its box, or with no box to tell. GPUI reuses its arena)
+				self.index.get(&t.slot).filter(|path| {
+					path.iter()
+						.try_fold(&self.root, |n, &i| n.children.get(i as usize))
+						.is_some_and(|n| match (n.bounds, t.bounds) {
+							// (about its box, or the same size moved elsewhere: a
+							// list row moved up when one above it is hidden)
+							(Some(o), Some(b)) => {
+								(overlap_half(Some(o), Some(b)) && (o[2] - b[2]).abs() <= o[2].max(b[2]) * 0.5)
+									|| ((o[2] - b[2]).abs() < 1.0 && (o[3] - b[3]).abs() < 1.0)
+							}
+							_ => true,
+						})
+				})
+			})
 			.cloned()
 	}
 
@@ -494,6 +540,7 @@ fn empty(key: u64) -> Node {
 		view_scope: None,
 		outer_scopes: vec![],
 		text: None,
+		layout_sig: 0,
 		children: vec![],
 	}
 }
@@ -549,7 +596,12 @@ fn inherit_names(new: &mut Node, old: &Node) {
 			*n = o.clone();
 		}
 	};
-	fill(&mut new.identity.views, &old.identity.views);
+	// (views only into a node no render named this time, a cached one: one
+	// a view rendered is named by that view; else a name taken once, from a
+	// frame that named it wrongly, would stay on it for good)
+	if new.identity.views.is_empty() {
+		new.identity.views = old.identity.views.clone();
+	}
 	fill(&mut new.identity.components, &old.identity.components);
 	fill(&mut new.identity.elements, &old.identity.elements);
 	if new.view_scope.is_none() {
@@ -818,6 +870,8 @@ fn next<K: std::hash::Hash + Eq>(m: &mut HashMap<K, u32>, k: K) -> u32 {
 pub struct LayoutNode {
 	pub id: u64,
 	pub children: Vec<u64>,
+	/// what it holds, hashed (0: unknown)
+	pub sig: u64,
 }
 
 /// Slot of a box that only exists as a layout node (no element of its own).
@@ -902,6 +956,7 @@ pub fn regroup(recs: Vec<Record>, nodes: &[LayoutNode], el_node: &[Option<u64>])
 						text: None,
 						entity: None,
 						parent_slot: recs[child as usize].parent_slot,
+						layout_sig: nodes.iter().find(|n| n.id == p).map(|n| n.sig).unwrap_or(0),
 					});
 					boxes.insert(p, b);
 					recs[child as usize].parent = Some(b);
@@ -1156,6 +1211,7 @@ fn collect<'a>(recs: &'a [Record], kids: &[Vec<u32>], list: &[u32], cx: &mut Lev
 					view_scope: own_scope,
 					outer_scopes,
 					text: None,
+					layout_sig: r.layout_sig,
 					children: sub,
 				});
 			}
@@ -1192,6 +1248,7 @@ fn collect<'a>(recs: &'a [Record], kids: &[Vec<u32>], list: &[u32], cx: &mut Lev
 							view_scope: Some(sc),
 							outer_scopes: vs.scopes,
 							text: None,
+							layout_sig: 0,
 							children: vec![],
 						});
 					}
@@ -1253,6 +1310,7 @@ fn collect<'a>(recs: &'a [Record], kids: &[Vec<u32>], list: &[u32], cx: &mut Lev
 					view_scope: scope.take(),
 					outer_scopes: scopes,
 					text: r.text.clone(),
+					layout_sig: r.layout_sig,
 					children: sub,
 				});
 			}

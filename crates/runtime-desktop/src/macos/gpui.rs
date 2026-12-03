@@ -78,6 +78,11 @@ pub fn drawing_view() -> usize {
 }
 
 /// `NSWindow` of a GPUI window, if its draw was seen inside `displayLayer:`.
+/// An `NSWindow`'s title.
+pub fn window_title(ns_window: usize) -> Option<String> {
+	objc::on_main(move || unsafe { objc::nsstring_to_string(msg!(ns_window as Id, "title"; -> Id)) })
+}
+
 pub fn ns_window_for(gpui_window: usize) -> Option<usize> {
 	let view = super::gpuitree::view_of(gpui_window)?;
 	let w = objc::on_main(move || unsafe { msg!(view as Id, "window"; -> Id) as usize });

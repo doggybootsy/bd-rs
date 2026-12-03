@@ -718,3 +718,33 @@ fn text_decoration_draws_through_what_is_inside() {
 	assert_eq!(style_of(&e, &t, r1).get(P::TextDecorationLine), Some(&Value::Keyword("line-through")));
 	assert_eq!(style_of(&e, &t, m1).get(P::TextDecorationLine), Some(&Value::Keyword("underline")));
 }
+
+#[test]
+fn has_child_id_hides_only_its_own_box() {
+	use bd_css::owned::{NodeData, OwnedTree};
+	let e = engine("#dm-nitro-row-anchor { display: none; }\nbox:has(> #dm-nitro-row-anchor) { display: none; }");
+	let mut t = OwnedTree::default();
+	let mut list = NodeData::new("div");
+	list.id = Some("dm-list".into());
+	let list = t.add(None, list);
+	let mut boxes = vec![];
+	for (anchor, first) in [("dm-nitro-row-anchor", true), ("dm-shop-row-anchor", false)] {
+		let b = t.add(Some(list), NodeData::new("box"));
+		let mut a = NodeData::new("div");
+		a.id = Some(anchor.into());
+		// (the shop box lists its row first, the anchor second)
+		if first {
+			t.add(Some(b), a);
+			t.add(Some(b), NodeData::new("div"));
+		} else {
+			t.add(Some(b), NodeData::new("div"));
+			t.add(Some(b), a);
+		}
+		boxes.push(b);
+	}
+	let root = e.compute(t.node(list), None);
+	let nitro = e.compute(t.node(boxes[0]), Some(&root));
+	let shop = e.compute(t.node(boxes[1]), Some(&root));
+	assert_eq!(nitro.get(P::Display), Some(&Value::Keyword("none")));
+	assert_ne!(shop.get(P::Display), Some(&Value::Keyword("none")), "shop box stays");
+}

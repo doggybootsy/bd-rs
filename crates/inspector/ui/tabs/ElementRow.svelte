@@ -52,7 +52,7 @@
 				class="row boundary"
 				class:selected
 				style={format!("padding-left: {}px", 8 + (depth + i as u32) * 14)}
-				onclick={move |_| session.select_element(Some(id))}
+				onmousedown={move |_| session.select_element(Some(id))}
 				onmouseenter={move |_| session.hover_element(Some(id))}
 			>
 				<div class="caret"></div>
@@ -66,7 +66,7 @@
 			class="row boundary"
 			class:selected
 			style={format!("padding-left: {}px", 8 + depth * 14)}
-			onclick={move |_| session.select_element(Some(id))}
+			onmousedown={move |_| session.select_element(Some(id))}
 			onmouseenter={move |_| session.hover_element(Some(id))}
 		>
 			<div class="caret"></div>
@@ -86,7 +86,7 @@
 		class:dim
 		style={indent.clone()}
 		reveal={reveal.clone()}
-		onclick={move |_| session.select_element(Some(id))}
+		onmousedown={move |_| session.select_element(Some(id))}
 		onmouseenter={move |_| session.hover_element(Some(id))}
 	>
 		{#if has_kids}

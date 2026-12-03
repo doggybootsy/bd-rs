@@ -101,10 +101,20 @@ const VOID: &[&str] = &["input", "img"];
 struct P<'a> {
 	s: &'a str,
 	i: usize,
+	/// where each element being parsed opens (an unclosed one is reported
+	/// there, not at the end of the file)
+	open: Vec<usize>,
+	/// blocks being parsed: (where `{#…}` opens, its keyword)
+	blocks: Vec<(usize, String)>,
 }
 
 pub fn parse(s: &str) -> Result<File, Error> {
-	let mut p = P { s, i: 0 };
+	let mut p = P {
+		s,
+		i: 0,
+		open: vec![],
+		blocks: vec![],
+	};
 	let mut f = File::default();
 	let mut nodes = vec![];
 	loop {
@@ -215,7 +225,8 @@ impl P<'_> {
 		loop {
 			if self.eof() {
 				if let Some(c) = close {
-					return Err(self.err(format!("missing </{c}>")));
+					let at = self.open.last().copied().unwrap_or(self.i);
+					return Err(self.err_at(at, format!("<{c}> is never closed (missing </{c}>)")));
 				}
 				return Ok(out);
 			}
@@ -225,6 +236,13 @@ impl P<'_> {
 			}
 			if self.starts_with("</") {
 				let Some(c) = close else {
+					// (inside a block opened after the innermost element: that
+					// block was never closed)
+					if let Some((b_at, kw)) = self.blocks.last()
+						&& self.open.last().is_none_or(|&e| *b_at > e)
+					{
+						return Err(self.err_at(*b_at, format!("{{#{kw}}} is never closed (missing {{/{kw}}})")));
+					}
 					return Err(self.err("unexpected closing tag"));
 				};
 				let at = self.i;
@@ -300,7 +318,10 @@ impl P<'_> {
 		let children = if VOID.contains(&name.as_str()) {
 			vec![]
 		} else {
-			self.nodes(Some(&name))?
+			self.open.push(at);
+			let c = self.nodes(Some(&name));
+			self.open.pop();
+			c?
 		};
 		Ok(Element { name, attrs, children, at })
 	}
@@ -414,6 +435,23 @@ impl P<'_> {
 	}
 
 	fn mustache(&mut self) -> Result<Node, Error> {
+		// (a block: kept open on the stack while its body parses)
+		let kw: Option<String> = self
+			.rest()
+			.strip_prefix("{#")
+			.map(|r| r.chars().take_while(|c| c.is_ascii_alphabetic()).collect());
+		match kw {
+			Some(kw) if !kw.is_empty() => {
+				self.blocks.push((self.i, kw));
+				let r = self.mustache_inner();
+				self.blocks.pop();
+				r
+			}
+			_ => self.mustache_inner(),
+		}
+	}
+
+	fn mustache_inner(&mut self) -> Result<Node, Error> {
 		let at = self.i;
 		let inner = self.braced()?;
 		let t = inner.code.trim_start();
@@ -926,6 +964,25 @@ mod tests {
 		let Node::Each { iter, pattern, .. } = &f.nodes[1] else { panic!() };
 		assert_eq!(&src[iter.at..iter.at + iter.code.len()], iter.code);
 		assert_eq!(&src[pattern.at..pattern.at + pattern.code.len()], pattern.code);
+	}
+
+	#[test]
+	fn an_unclosed_tag_is_reported_where_it_opens() {
+		let e = parse("<div>\n  <text>hi</text>\n").unwrap_err();
+		assert_eq!((e.line, e.col), (1, 1), "{e}");
+		assert!(e.to_string().contains("never closed"), "{e}");
+	}
+
+	#[test]
+	fn an_unclosed_block_is_reported_where_it_opens() {
+		let e = parse("<div>\n{#if a}\n  <text>x</text>\n</div>").unwrap_err();
+		assert_eq!((e.line, e.col), (2, 1), "{e}");
+		assert!(e.to_string().contains("{#if} is never closed"), "{e}");
+		let e = parse("<div>\n{#each xs as x}\n  <text>x</text>\n</div>").unwrap_err();
+		assert!(e.to_string().contains("{#each} is never closed"), "{e}");
+		// a stray closing tag outside any block stays what it was
+		let e = parse("<text>x</text></div>").unwrap_err();
+		assert!(e.to_string().contains("unexpected closing tag"), "{e}");
 	}
 
 	#[test]

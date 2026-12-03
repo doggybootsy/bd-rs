@@ -50,6 +50,38 @@ pub fn decode_ldr_x_uimm(insn: u32) -> Option<(u32, u32, usize)> {
 	Some((insn & 0x1f, (insn >> 5) & 0x1f, (((insn >> 10) & 0xfff) as usize) << 3))
 }
 
+/// `LDRB Wt, [Xn, #imm]` (unsigned offset) -> (rt, rn, byte offset)
+pub fn decode_ldrb_uimm(insn: u32) -> Option<(u32, u32, usize)> {
+	if insn & 0xffc0_0000 != 0x3940_0000 {
+		return None;
+	}
+	Some((insn & 0x1f, (insn >> 5) & 0x1f, ((insn >> 10) & 0xfff) as usize))
+}
+
+/// `CMP Wn, #imm` (`SUBS WZR, Wn, #imm`, no shift) -> (rn, imm)
+pub fn decode_cmp_w_imm(insn: u32) -> Option<(u32, u32)> {
+	if insn & 0xffc0_001f != 0x7100_001f {
+		return None;
+	}
+	Some(((insn >> 5) & 0x1f, (insn >> 10) & 0xfff))
+}
+
+/// `MOV Xd, Xm` (`ORR Xd, XZR, Xm`) -> (rd, rm)
+pub fn decode_mov_x(insn: u32) -> Option<(u32, u32)> {
+	if insn & 0xffe0_ffe0 != 0xaa00_03e0 {
+		return None;
+	}
+	Some((insn & 0x1f, (insn >> 16) & 0x1f))
+}
+
+/// TBZ/TBNZ -> (rt, bit)
+pub fn decode_tb_bit(insn: u32) -> Option<(u32, u32)> {
+	if insn & 0x7e00_0000 != 0x3600_0000 {
+		return None;
+	}
+	Some((insn & 0x1f, ((insn >> 31) << 5) | ((insn >> 19) & 0x1f)))
+}
+
 /// `B` / `BL` -> (is_bl, target)
 pub fn decode_b(insn: u32, pc: usize) -> Option<(bool, usize)> {
 	let op = insn & 0xfc00_0000;
