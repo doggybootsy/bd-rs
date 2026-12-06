@@ -23,6 +23,10 @@
 //! Sandbox: no WASI, no host access beyond the imports above, per-call fuel
 //! budget ([`FUEL_PER_CALL`]) and a linear-memory cap ([`MEMORY_LIMIT`]).
 //! A plugin that traps or runs out of fuel is disabled for the session.
+//!
+//! Plugins listed in `plugins.json` `disabled` are loaded (their manifest
+//! read) but not started and sent no events; [`PluginHost::set_enabled`]
+//! switches one on or off while running and keeps the choice there.
 
 use crate::addons::{AddonId, AddonKind, Registry, Resolution};
 use serde::{Deserialize, Serialize};
@@ -87,6 +91,8 @@ pub struct Plugin {
 	exports: Exports,
 	_instance: Instance,
 	failed: bool,
+	/// switched on (not in `plugins.json` `disabled`): started, sent events
+	enabled: bool,
 }
 
 /// Info for UIs / logs.
@@ -97,6 +103,7 @@ pub struct PluginInfo {
 	pub manifest: Manifest,
 	pub file: PathBuf,
 	pub failed: bool,
+	pub enabled: bool,
 }
 
 pub struct PluginHost {
@@ -212,7 +219,8 @@ impl PluginHost {
 		l
 	}
 
-	/// Load every `*.wasm` in `dir` not listed in `plugins.json` `disabled`.
+	/// Load every `*.wasm` in `dir`; those listed in `plugins.json`
+	/// `disabled` stay switched off. Returns how many are switched on.
 	pub fn load_dir(&mut self, dir: &Path) -> usize {
 		let cfg: PluginsConfig = std::fs::read(dir.join("plugins.json"))
 			.ok()
@@ -231,7 +239,9 @@ impl PluginHost {
 		for f in files {
 			match std::fs::read(&f).map_err(|e| e.to_string()).and_then(|b| self.load(&f, &b)) {
 				Ok(m) if cfg.disabled.contains(&m.name) => {
-					self.plugins.pop();
+					if let Some(p) = self.plugins.last_mut() {
+						p.enabled = false;
+					}
 					tracing::info!(target: "bd::plugins", plugin = %m.name, "disabled in plugins.json");
 				}
 				Ok(m) => {
@@ -321,6 +331,7 @@ impl PluginHost {
 			exports,
 			_instance: instance,
 			failed: false,
+			enabled: true,
 		});
 		Ok(manifest)
 	}
@@ -333,12 +344,38 @@ impl PluginHost {
 				manifest: p.manifest.clone(),
 				file: p.file.clone(),
 				failed: p.failed,
+				enabled: p.enabled,
 			})
 			.collect()
 	}
 
+	/// Switch the plugin with this id on (started) or off (stopped, no
+	/// events), and keep that in `<dir>/plugins.json`.
+	pub fn set_enabled(&mut self, dir: &Path, id: &AddonId, on: bool) -> Result<(), String> {
+		let p = self.plugins.iter_mut().find(|p| &p.id == id).ok_or("no such plugin")?;
+		if p.enabled != on {
+			p.enabled = on;
+			let f = if on { p.exports.start } else { p.exports.stop };
+			if let Some(f) = f {
+				p.guarded(if on { "bd_start" } else { "bd_stop" }, |s| f.call(s, ()));
+			}
+			tracing::info!(target: "bd::plugins", plugin = %p.manifest.name, on, "switched");
+		}
+		let name = p.manifest.name.clone();
+		let path = dir.join("plugins.json");
+		let mut cfg: PluginsConfig = std::fs::read(&path)
+			.ok()
+			.and_then(|b| serde_json::from_slice(&b).ok())
+			.unwrap_or_default();
+		cfg.disabled.retain(|n| *n != name);
+		if !on {
+			cfg.disabled.push(name);
+		}
+		std::fs::write(&path, serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?).map_err(|e| format!("plugins.json: {e}"))
+	}
+
 	pub fn start_all(&mut self) {
-		for p in &mut self.plugins {
+		for p in self.plugins.iter_mut().filter(|p| p.enabled) {
 			if let Some(f) = p.exports.start {
 				p.guarded("bd_start", |s| f.call(s, ()));
 			}
@@ -346,7 +383,7 @@ impl PluginHost {
 	}
 
 	pub fn stop_all(&mut self) {
-		for p in &mut self.plugins {
+		for p in self.plugins.iter_mut().filter(|p| p.enabled) {
 			if let Some(f) = p.exports.stop {
 				p.guarded("bd_stop", |s| f.call(s, ()));
 			}
@@ -355,13 +392,15 @@ impl PluginHost {
 
 	/// True if any live plugin subscribed to `kind` (cheap pre-check for hot paths).
 	pub fn wants(&self, kind: &str) -> bool {
-		self.plugins.iter().any(|p| !p.failed && p.store.data().subscriptions.contains(kind))
+		self.plugins
+			.iter()
+			.any(|p| p.enabled && !p.failed && p.store.data().subscriptions.contains(kind))
 	}
 
 	/// Deliver an event to subscribed plugins. `payload` is JSON.
 	pub fn emit(&mut self, kind: &str, payload: &str) {
 		for p in &mut self.plugins {
-			if p.failed || !p.store.data().subscriptions.contains(kind) {
+			if !p.enabled || p.failed || !p.store.data().subscriptions.contains(kind) {
 				continue;
 			}
 			let Some(ev) = p.exports.event else { continue };

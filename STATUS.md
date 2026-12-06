@@ -81,7 +81,7 @@ Verified on 2208 + 2233 (offline tests, plus runtime against the real UI, read-o
 | 3 | Layout tier: padding, margin, flex, size, `display` via taffy | login |
 | 4 | Text tier: font family/size/weight, line-height | login |
 | 5 | Discord variables: extract Phoenix colour tokens, map to `--background-primary` etc. | real UI |
-| 6 | Sources: themes dir + hot reload, Custom CSS box, plugin style API, inspector live edit, theme settings (`@property`) | offline → login |
+| 6 | Sources: ~~themes dir~~ (done: `themes/`, `themes.json`, inspector Addons tab switches themes and plugins live), hot reload, Custom CSS box, plugin style API, inspector live edit, theme settings (`@property`) | offline → login |
 | 7 | `::before/::after` (staged), images (+ downloader), CSS nesting, `not` in `@media`, root theme/platform classes | offline → login |
 
 ### View tracking
@@ -158,7 +158,7 @@ Verified on 2208 + 2233 (offline tests, plus runtime against the real UI, read-o
 - [ ] `bd_ui::phoenix`: typed wrappers for Discord's own components (exact type paths, verified at startup, BD look-alike fallback outside Discord)
 
 ### From goal.md, not started
-- [ ] MCP integration
+- [x] MCP integration: `bd mcp` (docs/mcp.md): screenshots, GPUI tree/hit/style, CSS, addons; `--allow-input` for pointer/keyboard made for BD's window (`input.*`), `BD_BACKGROUND=ghost` puts BD on a virtual display of its own
 - [ ] "Full developer suite"
 - [ ] Monorepo decision (installers / bdcli in this repo)
 

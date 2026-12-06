@@ -88,6 +88,7 @@ pub fn value(v: &Value) -> String {
 		Value::Shadows(list) if list.is_empty() => "none".into(),
 		Value::Shadows(list) => list.iter().map(shadow).collect::<Vec<_>>().join(", "),
 		Value::FontFamily(f) => f.join(", "),
+		Value::Text(t) => format!("{t:?}"),
 		Value::Global(Global::Inherit) => "inherit".into(),
 		Value::Global(Global::Initial) => "initial".into(),
 		Value::Global(Global::Unset) => "unset".into(),

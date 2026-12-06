@@ -100,13 +100,26 @@ impl NonTSPseudoClass for PseudoClass {
 	}
 }
 
-/// Pseudo-elements are not supported in v1 (no generated content in GPUI).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum PseudoElement {}
+/// Generated-content pseudo-elements: a text node BD adds before or after
+/// an element's children (see `StyleEngine::compute_pseudo`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum PseudoElement {
+	Before,
+	After,
+}
+
+impl PseudoElement {
+	pub fn name(self) -> &'static str {
+		match self {
+			Self::Before => "before",
+			Self::After => "after",
+		}
+	}
+}
 
 impl ToCss for PseudoElement {
-	fn to_css<W: fmt::Write>(&self, _dest: &mut W) -> fmt::Result {
-		match *self {}
+	fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+		write!(dest, "::{}", self.name())
 	}
 }
 impl PseudoElementTrait for PseudoElement {}
@@ -144,6 +157,14 @@ impl<'i> selectors::parser::Parser<'i> for SelParser {
 	}
 	fn parse_nth_child_of(&self) -> bool {
 		true
+	}
+
+	fn parse_pseudo_element(&self, name: &str) -> Result<PseudoElement, ParseError<Self::Error>> {
+		match name.to_ascii_lowercase().as_str() {
+			"before" => Ok(PseudoElement::Before),
+			"after" => Ok(PseudoElement::After),
+			_ => Err(ParseError::custom(SelectorParseErrorKind::UnsupportedPseudoClassOrElement)),
+		}
 	}
 
 	fn parse_non_ts_pseudo_class(&self, name: &str) -> Result<PseudoClass, ParseError<Self::Error>> {

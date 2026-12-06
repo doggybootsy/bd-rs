@@ -9,7 +9,7 @@ fn el(kind: E, slot: usize, parent: Option<u32>, id: &[&str]) -> Record {
 		kind: RecordKind::Element(kind),
 		slot,
 		parent,
-		id_path: id.iter().map(|s| IdPart::Name(s.to_string())).collect(),
+		id_path: id.iter().map(|s| IdPart::Name((*s).into())).collect(),
 		groups: vec![],
 		bounds: None,
 		components: vec![],
@@ -258,7 +258,7 @@ fn idless_subtrees_go_into_the_div_containing_them_once() {
 }
 
 #[test]
-fn components_become_classes_on_the_element_they_render() {
+fn components_are_attributes_on_the_element_they_render() {
 	let mut t = LiveTree::new(root_key(0));
 	// Root view → div#app → [div rendered by Sidebar (a typed view) and two
 	// nested components: ListRow renders Avatar renders img]
@@ -271,10 +271,10 @@ fn components_become_classes_on_the_element_they_render() {
 	];
 	t.apply(&frame(vec![view(ROOT, 0x01, None), el(E::Div, 0x10, Some(0), &["app"]), row, img]));
 	let tree = t.to_owned_tree();
-	assert_eq!(count(&tree, "div.sidebar.ui > img.avatar.list-row.components.mana-gpui"), Ok(1));
-	// `[component]` is the innermost; every component adds its classes
+	// views give a short class; components only the attribute (innermost)
+	assert_eq!(count(&tree, "div.sidebar > img[component$=\"::Avatar\"]"), Ok(1));
+	assert_eq!(count(&tree, ".avatar, .list-row, .components, .ui"), Ok(0));
 	assert_eq!(count(&tree, "img[component=\"mana_gpui::components::avatar::Avatar\"]"), Ok(1));
-	assert_eq!(count(&tree, "[view$=\"::Sidebar\"] > .list-row"), Ok(1));
 }
 
 fn custom(ty: &str, slot: usize, parent: Option<u32>) -> Record {
@@ -318,10 +318,10 @@ fn custom_wrappers_fold_and_names_land_on_their_own_elements() {
 	]));
 	let tree = t.to_owned_tree();
 	// the wrapper folded into the hosted container: one node with both
-	assert_eq!(count(&tree, "div.dm-row-view.list-item.press-host.hosted"), Ok(1));
-	assert_eq!(count(&tree, ".dm-row-view > img.avatar"), Ok(1));
+	assert_eq!(count(&tree, "div.dm-row-view[component$=\"::ListItem\"]"), Ok(1));
+	assert_eq!(count(&tree, ".dm-row-view > img[component$=\"::Avatar\"]"), Ok(1));
 	// a custom leaf is a node, tagged from its type
-	assert_eq!(count(&tree, ".dm-row-view > text.one-text.display-name"), Ok(1));
+	assert_eq!(count(&tree, ".dm-row-view > text[component$=\"::DisplayName\"]"), Ok(1));
 	assert_eq!(count(&tree, "[element=\"mana_html::hosted::Hosted\"] > [element$=\"::OneText\"]"), Ok(1));
 }
 
@@ -923,7 +923,7 @@ fn an_unnamed_cached_view_grafts_onto_what_was_drawn_in_its_box() {
 	let recs = vec![view(ROOT, 0x01, None), el(E::Div, 0x10, Some(0), &["app"]), list, row, d, t1, d2];
 	let mut t = LiveTree::new(root_key(0));
 	t.apply(&frame(recs));
-	assert_eq!(count(&t.to_owned_tree(), ".lowered"), Ok(1), "{:#?}", t.root());
+	assert_eq!(count(&t.to_owned_tree(), "[component$=\"::Lowered\"]"), Ok(1), "{:#?}", t.root());
 	// partial frame: the row is cached (its view element draws nothing)
 	let mut list = el(E::Div, 0x20, Some(1), &["list"]);
 	list.bounds = Some([375.0, 131.0, 905.0, 620.0]);
@@ -933,7 +933,7 @@ fn an_unnamed_cached_view_grafts_onto_what_was_drawn_in_its_box() {
 	};
 	row.bounds = Some([375.0, 436.0, 905.0, 30.0]);
 	t.apply(&frame(vec![view(ROOT, 0x01, None), el(E::Div, 0x10, Some(0), &["app"]), list, row]));
-	assert_eq!(count(&t.to_owned_tree(), ".lowered"), Ok(1), "{:#?}", t.root());
+	assert_eq!(count(&t.to_owned_tree(), "[component$=\"::Lowered\"]"), Ok(1), "{:#?}", t.root());
 }
 
 #[test]
@@ -956,7 +956,7 @@ fn a_kept_list_laying_out_its_items_again_gets_them_as_its_children() {
 	];
 	let mut t = LiveTree::new(root_key(0));
 	t.apply(&frame(recs));
-	assert_eq!(count(&t.to_owned_tree(), "#list > .lowered"), Ok(2), "{:#?}", t.root());
+	assert_eq!(count(&t.to_owned_tree(), "#list > [component$=\"::Lowered\"]"), Ok(2), "{:#?}", t.root());
 	// scrolled a little: the list (kept) lays out its items again, lower
 	for k in 1..4 {
 		let dy = 6.0 * k as f32;
@@ -967,13 +967,13 @@ fn a_kept_list_laying_out_its_items_again_gets_them_as_its_children() {
 		t.apply(&frame(vec![a, b]));
 	}
 	let tree = t.to_owned_tree();
-	assert_eq!(count(&tree, ".lowered"), Ok(2), "{:#?}", t.root());
-	assert_eq!(count(&tree, "#list > .lowered"), Ok(2));
+	assert_eq!(count(&tree, "[component$=\"::Lowered\"]"), Ok(2), "{:#?}", t.root());
+	assert_eq!(count(&tree, "#list > [component$=\"::Lowered\"]"), Ok(2));
 	// one item changes (hover): only it is laid out again; the other stays
 	let mut a = row(0x50, 424.0, None);
 	a.parent_slot = Some(0x20);
 	t.apply(&frame(vec![a]));
-	assert_eq!(count(&t.to_owned_tree(), "#list > .lowered"), Ok(2), "{:#?}", t.root());
+	assert_eq!(count(&t.to_owned_tree(), "#list > [component$=\"::Lowered\"]"), Ok(2), "{:#?}", t.root());
 }
 
 #[test]
@@ -987,12 +987,12 @@ fn a_patched_subtree_keeps_the_component_that_rendered_it() {
 	row.bounds = Some([375.0, 34.0, 889.0, 330.0]);
 	let mut t = LiveTree::new(root_key(0));
 	t.apply(&frame(vec![view(ROOT, 0x01, None), el(E::Div, 0x10, Some(0), &["app"]), list, row]));
-	assert_eq!(count(&t.to_owned_tree(), ".lowered"), Ok(1), "{:#?}", t.root());
+	assert_eq!(count(&t.to_owned_tree(), "[component$=\"::Lowered\"]"), Ok(1), "{:#?}", t.root());
 	// partial frame: the row's div again, no component around it
 	let mut again = el(E::Div, 0x40, None, &["list", "row-1"]);
 	again.bounds = Some([375.0, 34.0, 889.0, 330.0]);
 	t.apply(&frame(vec![again]));
-	assert_eq!(count(&t.to_owned_tree(), ".lowered"), Ok(1), "{:#?}", t.root());
+	assert_eq!(count(&t.to_owned_tree(), "[component$=\"::Lowered\"]"), Ok(1), "{:#?}", t.root());
 }
 
 #[test]
@@ -1078,7 +1078,7 @@ fn a_cached_row_drawn_again_as_a_plain_box_replaces_itself() {
 	t.apply(&frame(vec![named]));
 	let o = t.to_owned_tree();
 	assert_eq!(
-		count(&o, ".dm-row-view.list-item").unwrap(),
+		count(&o, ".dm-row-view[component$=\"::ListItem\"]").unwrap(),
 		1,
 		"named by fewer of its views: still the DM row"
 	);
@@ -1218,4 +1218,29 @@ fn a_view_drawn_again_does_not_take_another_views_name_from_its_box() {
 	let o = t.to_owned_tree();
 	assert_eq!(count(&o, ".region").unwrap(), 1, "still the region");
 	assert_eq!(count(&o, ".dm-row-view").unwrap(), 0, "not a DM row");
+}
+
+#[test]
+fn ids_sharing_a_prefix_name_their_closest_common_ancestor() {
+	// div#app → div (modal) → [div → button#activity-feedback-help,
+	// button#activity-feedback-back], and a lone #activity-feedback-note
+	// elsewhere; plus #dm-item / #dm-wrap (one segment in common: no class)
+	let mut t = LiveTree::new(root_key(0));
+	t.apply(&frame(vec![
+		view(ROOT, 0x01, None),
+		el(E::Div, 0x10, Some(0), &["app"]),
+		el(E::Div, 0x20, Some(1), &[]),
+		el(E::Div, 0x21, Some(2), &[]),
+		el(E::Div, 0x22, Some(3), &["app", "activity-feedback-help"]),
+		el(E::Div, 0x23, Some(3), &["app", "activity-feedback-back"]),
+		el(E::Div, 0x30, Some(1), &["app", "activity-feedback-note"]),
+		el(E::Div, 0x40, Some(1), &["app", "dm-wrap"]),
+		el(E::Div, 0x41, Some(7), &["app", "dm-wrap", "dm-item"]),
+	]));
+	let tree = t.to_owned_tree();
+	// the box holding both buttons, not its wrapper (one child) or #app
+	assert_eq!(count(&tree, ".activity-feedback"), Ok(1), "{:#?}", t.root());
+	assert_eq!(count(&tree, ".activity-feedback > #activity-feedback-help"), Ok(1));
+	assert_eq!(count(&tree, ".activity-feedback > #activity-feedback-back"), Ok(1));
+	assert_eq!(count(&tree, ".dm"), Ok(0), "one shared segment is too generic");
 }

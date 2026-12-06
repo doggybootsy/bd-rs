@@ -9,6 +9,7 @@ name = "betterdiscord_desktop"
 crate-type = ["cdylib"]
 
 [dependencies]
+rustc-hash = "2.1"
 betterdiscord.workspace = true
 ctor.workspace = true
 tracing.workspace = true

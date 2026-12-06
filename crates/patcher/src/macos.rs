@@ -39,6 +39,10 @@ pub struct PatchOptions {
 	pub env: BTreeMap<String, String>,
 	/// Add `get-task-allow` so lldb can attach (dev builds)
 	pub debuggable: bool,
+	/// Directory of `<build>.symbols` (function names for builds shipped
+	/// without them, made by `bd symbols`); the source build's is copied in
+	/// as `Contents/Resources/bd-symbols.trie`
+	pub symbols_dir: Option<PathBuf>,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -48,6 +52,7 @@ struct Stamp {
 	build: String,
 	dylib_hash: String,
 	icon_hash: String,
+	symbols_hash: String,
 	bundle_id: String,
 	env: BTreeMap<String, String>,
 	debuggable: bool,
@@ -84,6 +89,11 @@ pub fn bundle_id(app: &Path) -> Option<String> {
 /// Patch (or reuse a cached patch of) `opts.source_app`. Returns the app path.
 pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 	let build = bundle_build(&opts.source_app)?;
+	let symbols = opts
+		.symbols_dir
+		.as_ref()
+		.map(|d| d.join(format!("{build}.symbols")))
+		.filter(|p| p.is_file());
 	let stamp = Stamp {
 		patcher: crate::PATCHER_VERSION,
 		source: opts.source_app.display().to_string(),
@@ -91,6 +101,10 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 		dylib_hash: hash_file(&opts.dylib)?,
 		icon_hash: match &opts.icon_dir {
 			Some(d) => hash_file(&d.join("Assets.car"))?,
+			None => String::new(),
+		},
+		symbols_hash: match &symbols {
+			Some(p) => hash_file(p)?,
 			None => String::new(),
 		},
 		bundle_id: opts.bundle_id.clone(),
@@ -139,6 +153,21 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 	let exe_path = contents.join("MacOS").join(&exe);
 	// break the clone's block sharing for the exe before editing (CoW does this anyway)
 	crate::macho::insert_load_dylib(&exe_path, &format!("@executable_path/../Frameworks/{DYLIB_NAME}"))?;
+	// force the app-access experiment on (found by its name, no offsets)
+	let patched = crate::experiment::patch_file(&exe_path)?;
+	tracing::info!(target: "patcher", offset = patched.offset, address = format_args!("{:#x}", patched.address), "forced {}", crate::experiment::EXPERIMENT);
+	// open the developer / staff gates (Developer settings, Experiments, DevTools), found by name
+	match crate::gates::patch_file(&exe_path, symbols.as_deref()) {
+		Ok(r) => {
+			for f in &r.forced {
+				tracing::info!(target: "patcher", gate = f.gate, address = format_args!("{:#x}", f.address), "forced open");
+			}
+			for (gate, why) in &r.skipped {
+				tracing::warn!(target: "patcher", gate, "not forced: {why}");
+			}
+		}
+		Err(e) => tracing::warn!(target: "patcher", "developer gates not patched: {e:#}"),
+	}
 
 	// 3. branding + isolation
 	info.insert("CFBundleIdentifier".into(), opts.bundle_id.clone().into());
@@ -157,6 +186,10 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 		info.insert("CFBundleIconFile".into(), opts.icon_name.clone().into());
 		info.insert("CFBundleIconName".into(), opts.icon_name.clone().into());
 	}
+	if let Some(p) = &symbols {
+		std::fs::copy(p, contents.join("Resources/bd-symbols.trie")).with_context(|| format!("copy {p:?}"))?;
+		tracing::info!(target: "patcher", from = %p.display(), "function names for this build");
+	}
 	let mut env = info.get("LSEnvironment").and_then(Value::as_dictionary).cloned().unwrap_or_default();
 	for (k, v) in &opts.env {
 		env.insert(k.clone(), v.clone().into());
@@ -166,6 +199,19 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 
 	// 4. re-sign inside-out
 	sign_bundle_tree(&dest, opts.debuggable)?;
+
+	// 5. hook sites: run the clone once to learn what the runtime hooks, then
+	// bake those sites into the executable (the outer signing below covers it)
+	match plan_hooks(&exe_path, &opts.env) {
+		Ok(targets) => {
+			let r = crate::bake::bake_file(&exe_path, &targets)?;
+			tracing::info!(target: "patcher", planned = targets.len(), baked = r.baked, skipped = r.skipped.len(), "hook sites baked");
+			for (t, why) in r.skipped.iter().take(20) {
+				tracing::info!(target: "patcher", at = format_args!("{t:#x}"), "left to the runtime: {why}");
+			}
+		}
+		Err(e) => tracing::warn!(target: "patcher", "no hook plan ({e:#}): every hook will patch code at runtime"),
+	}
 
 	std::fs::write(&stamp_path, stamp_json)?;
 	// stamp lives inside the sealed bundle: re-sign the outer bundle once more
@@ -178,6 +224,52 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 	.ok();
 	tracing::info!(target: "patcher", path = %dest.display(), "patched");
 	Ok(dest)
+}
+
+/// Run the patched executable in plan mode (`BD_HOOK_PLAN`): the runtime
+/// finds every function it hooks at startup, writes them out and exits
+/// before Phoenix's `main`. Returns their vmaddrs.
+fn plan_hooks(exe: &Path, env: &BTreeMap<String, String>) -> Result<Vec<u64>> {
+	let out = std::env::temp_dir().join(format!("bd-hook-plan-{}-{}.json", std::process::id(), fastrand_id()));
+	let mut child = Command::new(exe)
+		.envs(env)
+		// (not the log of an instance that may be running)
+		.env_remove("BD_LOG_FILE")
+		.env("BD_HOOK_PLAN", &out)
+		.stdin(std::process::Stdio::null())
+		.stdout(std::process::Stdio::null())
+		.stderr(std::process::Stdio::null())
+		.spawn()
+		.with_context(|| format!("spawn {exe:?}"))?;
+	let start = std::time::Instant::now();
+	let status = loop {
+		if let Some(s) = child.try_wait()? {
+			break s;
+		}
+		if start.elapsed() > std::time::Duration::from_secs(120) {
+			let _ = child.kill();
+			let _ = child.wait();
+			let _ = std::fs::remove_file(&out);
+			bail!("the plan run didn't finish in 120 s");
+		}
+		std::thread::sleep(std::time::Duration::from_millis(50));
+	};
+	let text = std::fs::read_to_string(&out);
+	let _ = std::fs::remove_file(&out);
+	let text = text.with_context(|| format!("the plan run ({status}) wrote no plan"))?;
+	let v: serde_json::Value = serde_json::from_str(&text).context("plan isn't JSON")?;
+	if let Some(e) = v.get("error") {
+		bail!("plan run: {e}");
+	}
+	let targets: Vec<u64> = v
+		.get("targets")
+		.and_then(|t| t.as_array())
+		.context("plan has no targets")?
+		.iter()
+		.filter_map(|t| t.as_u64())
+		.collect();
+	tracing::info!(target: "patcher", targets = targets.len(), ms = start.elapsed().as_millis() as u64, "hook plan");
+	Ok(targets)
 }
 
 fn clone_tree(src: &Path, dst: &Path) -> Result<()> {

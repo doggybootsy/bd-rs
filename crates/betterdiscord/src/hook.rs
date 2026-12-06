@@ -24,9 +24,16 @@ pub const PATCH_LEN: usize = 16;
 
 #[derive(Debug)]
 pub enum HookError {
-	Unsupported { at: usize, insn: u32 },
+	Unsupported {
+		at: usize,
+		insn: u32,
+	},
 	TooSmall,
 	Mem(&'static str, i32),
+	/// the same target twice in one [`around_many`] batch (several names for
+	/// one address, as in a build whose linker folded identical functions);
+	/// hooking it again in a later call is fine (hooks chain)
+	AlreadyHooked,
 }
 
 impl std::fmt::Display for HookError {
@@ -35,6 +42,7 @@ impl std::fmt::Display for HookError {
 			HookError::Unsupported { at, insn } => write!(f, "cannot relocate insn {insn:#010x} at {at:#x}"),
 			HookError::TooSmall => write!(f, "function smaller than {PATCH_LEN} bytes"),
 			HookError::Mem(what, code) => write!(f, "{what} failed ({code})"),
+			HookError::AlreadyHooked => write!(f, "repeated in one batch"),
 		}
 	}
 }
@@ -297,10 +305,41 @@ struct AroundDesc {
 extern "C" fn bd_around_pre(desc: *const AroundDesc, regs: *mut Regs) {
 	let _ = std::panic::catch_unwind(|| unsafe {
 		let d = &*desc;
-		if let Some(pre) = d.pre {
-			pre(&mut *regs, d.user);
+		if let Some(pre) = d.pre
+			&& !quiet(d.user)
+		{
+			pre(&mut *regs, d.user & !HEARD_WHILE_MUTED);
 		}
 	});
+}
+
+/// A hook's `user` with this bit set still runs inside [`muted`] (the bit
+/// is cleared in the `user` its callbacks get).
+pub const HEARD_WHILE_MUTED: usize = 1 << 63;
+
+thread_local! {
+	static MUTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `f` with this thread's hooks silent (pre, post and probe callbacks
+/// skipped), except those installed with [`HEARD_WHILE_MUTED`]: BD calling
+/// Phoenix's own code without seeing itself do it. A call that starts in
+/// `f` returns in it, so no hook sees half a call.
+pub fn muted<R>(f: impl FnOnce() -> R) -> R {
+	struct Unmute;
+	impl Drop for Unmute {
+		fn drop(&mut self) {
+			MUTED.with(|m| m.set(m.get() - 1));
+		}
+	}
+	MUTED.with(|m| m.set(m.get() + 1));
+	let _u = Unmute;
+	f()
+}
+
+#[inline]
+fn quiet(user: usize) -> bool {
+	user & HEARD_WHILE_MUTED == 0 && MUTED.with(|m| m.get()) != 0
 }
 
 thread_local! {
@@ -349,7 +388,9 @@ extern "C" fn bd_around_post(desc: *const AroundDesc, first_arg: usize, ret: usi
 	let _restore = Restore(prev);
 	let _ = std::panic::catch_unwind(|| unsafe {
 		let d = &*desc;
-		(d.post)(first_arg, d.user);
+		if !quiet(d.user) {
+			(d.post)(first_arg, d.user & !HEARD_WHILE_MUTED);
+		}
 	});
 }
 
@@ -358,7 +399,9 @@ extern "C" fn bd_probe_dispatch(desc: *const ProbeDesc, regs: *mut Regs) {
 	// never unwind into Phoenix's frames
 	let _ = std::panic::catch_unwind(|| unsafe {
 		let d = &*desc;
-		(d.cb)(&mut *regs, d.user);
+		if !quiet(d.user) {
+			(d.cb)(&mut *regs, d.user & !HEARD_WHILE_MUTED);
+		}
 	});
 }
 
@@ -530,9 +573,158 @@ pub fn original(target: usize) -> Option<usize> {
 	ORIGINALS.lock().ok()?.iter().find(|(t, _)| *t == target).map(|(_, o)| *o)
 }
 
+// ---------------------------------------------------------------- baked sites
+//
+// `bd patch` bakes a site into the executable for every function the
+// runtime hooks (it learns them with a plan run, see [`plan_begin`]): the
+// function's first [`SITE_LEN`] bytes jump to a dispatcher in the patcher's
+// `__BD_TEXT` segment, which jumps to the pointer in the site's slot (in
+// `__BD_DATA`) or, while that is 0, runs the function's relocated first
+// instructions and continues after them. Hooking a baked site only stores
+// the stub's address in its slot: Phoenix's code pages are never written.
+// Targets without a site (hooks learned after the plan run, or an unbaked
+// copy) fall back to patching the code here.
+
+/// Bytes a baked site replaces at its target (`adrp x16; add x16; br x16`).
+pub const SITE_LEN: usize = 12;
+const SITES_MAGIC: &[u8; 8] = b"BDSITES1";
+/// header: magic, count (u32), entry size (u32)
+const SITES_HEADER: usize = 16;
+/// entry: target, original, slot, dispatcher (u64 vmaddrs), original bytes [16]
+const SITE_ENTRY: usize = 48;
+
+#[derive(Clone, Copy)]
+struct Site {
+	target: usize,
+	/// the relocated first instructions, then a jump back: the unhooked function
+	original: usize,
+	slot: usize,
+	bytes: [u8; SITE_LEN],
+}
+
+static SITES: std::sync::OnceLock<Vec<Site>> = std::sync::OnceLock::new();
+
+/// The baked sites of the main executable, sorted by target.
+fn sites() -> &'static [Site] {
+	SITES.get_or_init(|| {
+		let Some(img) = crate::apple::image::Image::main() else { return vec![] };
+		let Some(sec) = img.section("__BD_TEXT", "__bd_sites") else {
+			return vec![];
+		};
+		let b = unsafe { std::slice::from_raw_parts(sec.addr as *const u8, sec.size) };
+		if b.len() < SITES_HEADER || &b[..8] != SITES_MAGIC {
+			tracing::warn!(target: "bd::hook", "__bd_sites has no header");
+			return vec![];
+		}
+		let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+		let size = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+		if size < SITE_ENTRY || SITES_HEADER + n * size > b.len() {
+			tracing::warn!(target: "bd::hook", n, size, "__bd_sites is malformed");
+			return vec![];
+		}
+		let slid = |o: usize| (u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) as isize + img.slide) as usize;
+		let mut v: Vec<Site> = (0..n)
+			.map(|i| {
+				let e = SITES_HEADER + i * size;
+				Site {
+					target: slid(e),
+					original: slid(e + 8),
+					slot: slid(e + 16),
+					bytes: b[e + 32..e + 32 + SITE_LEN].try_into().unwrap(),
+				}
+			})
+			.collect();
+		v.sort_by_key(|s| s.target);
+		crate::status::set("hook.baked_sites", true, format!("{} sites baked into the executable", v.len()));
+		v
+	})
+}
+
+fn site(target: usize) -> Option<&'static Site> {
+	let s = sites();
+	s.binary_search_by_key(&target, |s| s.target).ok().map(|i| &s[i])
+}
+
+/// Hooks installed on a baked site / by patching code at runtime.
+static BAKED_HOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static RUNTIME_HOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// (hooks that used a baked site, hooks that had to patch code at runtime)
+pub fn hook_counts() -> (usize, usize) {
+	use std::sync::atomic::Ordering::Relaxed;
+	(BAKED_HOOKS.load(Relaxed), RUNTIME_HOOKS.load(Relaxed))
+}
+
+fn slot_cell(s: &Site) -> &'static std::sync::atomic::AtomicUsize {
+	// SAFETY: the slot is an 8-byte aligned word in __BD_DATA (rw, zero-filled)
+	unsafe { &*(s.slot as *const std::sync::atomic::AtomicUsize) }
+}
+
+/// Where a call to the baked site's function goes without the hook being
+/// installed now: an earlier hook (hooks chain), else the original.
+fn site_original(s: &Site) -> usize {
+	match slot_cell(s).load(std::sync::atomic::Ordering::Acquire) {
+		0 => s.original,
+		prev => prev,
+	}
+}
+
+/// Overlay the original bytes of baked sites onto `out` (read from `addr`),
+/// so code analysis sees Phoenix's instructions, not the site jumps.
+fn unbake(addr: usize, out: &mut [u8]) {
+	let s = sites();
+	if s.is_empty() {
+		return;
+	}
+	let end = addr + out.len();
+	let first = s.partition_point(|s| s.target + SITE_LEN <= addr);
+	for site in s[first..].iter().take_while(|s| s.target < end) {
+		for (i, &b) in site.bytes.iter().enumerate() {
+			let a = site.target + i;
+			if (addr..end).contains(&a) {
+				out[a - addr] = b;
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------- plan run
+
+/// Targets recorded instead of hooked (a plan run), unslid.
+static PLAN: Mutex<Option<Vec<usize>>> = Mutex::new(None);
+
+/// Start a plan run: from now on, hooking a target only records it (nothing
+/// is patched, no stub is made). `bd patch` runs the clone once this way to
+/// learn which functions to bake sites for.
+pub fn plan_begin() {
+	*PLAN.lock().unwrap_or_else(|e| e.into_inner()) = Some(vec![]);
+}
+
+/// End a plan run: the targets recorded (runtime addresses, deduplicated).
+pub fn plan_end() -> Vec<usize> {
+	let mut v = PLAN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+	v.sort_unstable();
+	v.dedup();
+	v
+}
+
+/// In a plan run: record `target` and return true (the caller must not hook).
+fn planned(target: usize) -> bool {
+	match PLAN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+		Some(v) => {
+			v.push(target);
+			true
+		}
+		None => false,
+	}
+}
+
 /// Build a trampoline that executes the first PATCH_LEN bytes of `target`
-/// and continues at `target + PATCH_LEN`.
+/// and continues at `target + PATCH_LEN` (for a baked site: its original).
 unsafe fn make_trampoline(target: usize) -> Result<usize, HookError> {
+	if let Some(s) = site(target) {
+		return Ok(site_original(s));
+	}
 	let code = unsafe { trampoline_code(target)? };
 	alloc_exec(&code.0)
 }
@@ -563,6 +755,14 @@ unsafe fn trampoline_code(target: usize) -> Result<Code, HookError> {
 }
 
 unsafe fn redirect(target: usize, to: usize) -> Result<(), HookError> {
+	use std::sync::atomic::Ordering::{Relaxed, Release};
+	if let Some(s) = site(target) {
+		slot_cell(s).store(to, Release);
+		BAKED_HOOKS.fetch_add(1, Relaxed);
+		return Ok(());
+	}
+	RUNTIME_HOOKS.fetch_add(1, Relaxed);
+	tracing::debug!(target: "bd::hook", at = format_args!("{target:#x}"), "no baked site: patching code");
 	let mut c = Code(Vec::new());
 	c.abs_jump(to);
 	let bytes: Vec<u8> = c.0.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -575,6 +775,9 @@ unsafe fn redirect(target: usize, to: usize) -> Result<(), HookError> {
 /// `target` must be the start of a function of at least 16 bytes that no
 /// other thread is executing, and `replacement` must have its exact ABI.
 pub unsafe fn replace(target: usize, replacement: usize) -> Result<usize, HookError> {
+	if planned(target) {
+		return Ok(target);
+	}
 	let _g = LOCK.lock();
 	let tramp = unsafe { make_trampoline(target)? };
 	unsafe { redirect(target, replacement)? };
@@ -598,6 +801,9 @@ pub unsafe fn overwrite(target: usize, words: &[u32]) -> Result<(), HookError> {
 /// # Safety
 /// Same requirements as [`replace`] (except the ABI one).
 pub unsafe fn probe(target: usize, cb: ProbeFn, user: usize) -> Result<(), HookError> {
+	if planned(target) {
+		return Ok(());
+	}
 	let _g = LOCK.lock();
 	let tramp = unsafe { make_trampoline(target)? };
 	let desc = Box::leak(Box::new(ProbeDesc { cb, user, original: tramp })) as *const ProbeDesc as usize;
@@ -615,6 +821,9 @@ pub unsafe fn probe(target: usize, cb: ProbeFn, user: usize) -> Result<(), HookE
 /// # Safety
 /// Same requirements as [`replace`] (except the ABI one).
 pub unsafe fn around(target: usize, pre: Option<ProbeFn>, post: PostFn, user: usize) -> Result<(), HookError> {
+	if planned(target) {
+		return Ok(());
+	}
 	let _g = LOCK.lock();
 	let tramp = unsafe { make_trampoline(target)? };
 	if let Ok(mut o) = ORIGINALS.lock() {
@@ -646,24 +855,38 @@ pub struct AroundSpec {
 /// `render`). All trampolines and stubs share one executable mapping, and
 /// each code page of the image is re-protected once, not once per hook.
 /// Returns one result per spec (a target whose first instructions can't be
-/// relocated is skipped; the rest are still installed).
+/// relocated, or that repeats an earlier spec's, is skipped; the rest
+/// are still installed).
 ///
 /// # Safety
-/// As [`around`], for every target. Targets must be distinct and at least
-/// [`PATCH_LEN`] bytes apart.
+/// As [`around`], for every target. Targets must be at least [`PATCH_LEN`]
+/// bytes apart.
 pub unsafe fn around_many(specs: &[AroundSpec]) -> Vec<Result<(), HookError>> {
+	if specs.iter().all(|sp| planned(sp.target)) {
+		return specs.iter().map(|_| Ok(())).collect();
+	}
 	let _g = LOCK.lock();
 	let mut code = Code(Vec::new());
 	// (spec index, trampoline offset, stub offset, desc) in words
 	let mut placed: Vec<(usize, usize, usize, *mut AroundDesc)> = vec![];
 	let mut results: Vec<Result<(), HookError>> = specs.iter().map(|_| Ok(())).collect();
+	let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
 	for (i, sp) in specs.iter().enumerate() {
-		let t = match unsafe { trampoline_code(sp.target) } {
-			Ok(t) => t,
-			Err(e) => {
-				results[i] = Err(e);
-				continue;
-			}
+		if !seen.insert(sp.target) {
+			results[i] = Err(HookError::AlreadyHooked);
+			continue;
+		}
+		// a baked site needs no trampoline: its original is in the image
+		let baked = site(sp.target);
+		let t = match baked {
+			Some(_) => Code(Vec::new()),
+			None => match unsafe { trampoline_code(sp.target) } {
+				Ok(t) => t,
+				Err(e) => {
+					results[i] = Err(e);
+					continue;
+				}
+			},
 		};
 		// literals are read with 64-bit loads: keep each piece 8-byte aligned
 		if code.0.len() % 2 == 1 {
@@ -708,10 +931,21 @@ pub unsafe fn around_many(specs: &[AroundSpec]) -> Vec<Result<(), HookError>> {
 	};
 	let mut patches: Vec<(usize, Vec<u8>)> = Vec::with_capacity(placed.len());
 	for &(i, tramp, stub, desc) in &placed {
-		unsafe { (*desc).original = base + tramp * 4 };
+		let target = specs[i].target;
+		let original = match site(target) {
+			Some(s) => site_original(s),
+			None => base + tramp * 4,
+		};
+		unsafe { (*desc).original = original };
 		if let Ok(mut o) = ORIGINALS.lock() {
-			o.push((specs[i].target, base + tramp * 4));
+			o.push((target, original));
 		}
+		if let Some(s) = site(target) {
+			slot_cell(s).store(base + stub * 4, std::sync::atomic::Ordering::Release);
+			BAKED_HOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+			continue;
+		}
+		RUNTIME_HOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 		let mut c = Code(Vec::new());
 		c.abs_jump(base + stub * 4);
 		patches.push((specs[i].target, c.0.iter().flat_map(|w| w.to_le_bytes()).collect()));
@@ -767,9 +1001,91 @@ pub fn safe_read(addr: usize, out: &mut [u8]) -> bool {
 	unsafe extern "C" {
 		fn mach_vm_read_overwrite(task: u32, addr: u64, size: u64, data: u64, outsize: *mut u64) -> i32;
 	}
+	if out.is_empty() {
+		return true;
+	}
+	// (memory this thread already found readable this frame: copied directly,
+	// no system call; hooks read thousands of times per frame)
+	if known_readable(addr, out.len()) {
+		unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), out.len()) };
+		unbake(addr, out);
+		return true;
+	}
 	let mut n = 0u64;
 	let kr = unsafe { mach_vm_read_overwrite(mach_task_self_, addr as u64, out.len() as u64, out.as_mut_ptr() as u64, &mut n) };
-	kr == 0 && n as usize == out.len()
+	let ok = kr == 0 && n as usize == out.len();
+	if ok {
+		remember_readable(addr);
+		unbake(addr, out);
+	}
+	ok
+}
+
+/// Bumped once per frame: readable regions are only trusted within one
+/// frame (memory freed since may be unmapped).
+static READABLE_EPOCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+	/// (epoch, readable regions [start, end), next slot to replace)
+	static READABLE: std::cell::Cell<(usize, [(usize, usize); 16], usize)> = const { std::cell::Cell::new((0, [(0, 0); 16], 0)) };
+}
+
+/// Forget which memory was readable (call at the start of every frame).
+pub fn safe_read_new_frame() {
+	READABLE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn known_readable(addr: usize, len: usize) -> bool {
+	let Some(end) = addr.checked_add(len) else { return false };
+	let epoch = READABLE_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+	READABLE.with(|c| {
+		let (e, r, _) = c.get();
+		e == epoch && r.iter().any(|&(s, t)| s <= addr && end <= t)
+	})
+}
+
+/// After a successful read at `addr`: remember its region if it is plain
+/// readable memory (not a guard or device region).
+fn remember_readable(addr: usize) {
+	let Some((start, size, prot)) = vm_region_prot(addr) else { return };
+	const VM_PROT_READ: i32 = 1;
+	if prot & VM_PROT_READ == 0 {
+		return;
+	}
+	let epoch = READABLE_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+	READABLE.with(|c| {
+		let (e, mut r, mut next) = c.get();
+		if e != epoch {
+			r = [(0, 0); 16];
+			next = 0;
+		}
+		r[next] = (start, start + size);
+		c.set((epoch, r, (next + 1) % r.len()));
+	});
+}
+
+/// [`vm_region`] with the region's current protection.
+fn vm_region_prot(addr: usize) -> Option<(usize, usize, i32)> {
+	unsafe extern "C" {
+		fn mach_vm_region(task: u32, address: *mut u64, size: *mut u64, flavor: i32, info: *mut i32, count: *mut u32, object: *mut u32) -> i32;
+	}
+	const VM_REGION_BASIC_INFO_64: i32 = 9;
+	let (mut a, mut sz) = (addr as u64, 0u64);
+	let mut info = [0i32; 16];
+	let mut count = 9u32;
+	let mut obj = 0u32;
+	let kr = unsafe {
+		mach_vm_region(
+			mach_task_self_,
+			&mut a,
+			&mut sz,
+			VM_REGION_BASIC_INFO_64,
+			info.as_mut_ptr(),
+			&mut count,
+			&mut obj,
+		)
+	};
+	(kr == 0 && (a as usize) <= addr && addr < (a + sz) as usize).then_some((a as usize, sz as usize, info[0]))
 }
 
 /// The VM region containing `addr`: (start, size). macOS only.

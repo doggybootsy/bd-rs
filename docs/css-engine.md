@@ -19,7 +19,8 @@ paint. BetterDiscord makes that work on Phoenix's GPUI UI by:
    built in parallel: **layout** (taffy styles) and **paint** (GPU scene primitives)
 
 Non-goals for v1: web-DOM compatibility (classic BD themes' `.container_abc12`
-selectors) and `@font-face` downloads. `::before/::after` arrive in stages (§6.2).
+selectors) and `@font-face` downloads. `::before/::after` with text `content` are
+drawn by GPUI as absolutely placed boxes (§6.2).
 Discord **CSS variables** are supported (§6).
 
 ## 2. Constraints
@@ -34,6 +35,28 @@ Discord **CSS variables** are supported (§6).
     then **verify** at runtime (§5.4).
   - Everything else (gpui `Style`, `StyleRefinement`, `TextStyle`) needs per-build
     offset discovery, or is not touched.
+- **Hooks are baked into the binary.** `bd patch` runs the clone once with
+  `BD_HOOK_PLAN=<file>`: the runtime finds every function it hooks at startup,
+  writes their addresses and exits before Phoenix's `main`. The patcher
+  (`crates/patcher/src/bake.rs`) then bakes a site at each one:
+  - the function's first 12 bytes jump to a dispatcher in a new `__BD_TEXT`
+    segment;
+  - the dispatcher jumps through the site's slot (in a zero-filled `__BD_DATA`)
+    or, while the slot is 0, runs the replaced instructions and continues.
+
+  At runtime, hooking a baked site only stores the stub's address in its slot.
+  Phoenix's code pages are never written. `hook::safe_read` shows the original
+  bytes, so code analysis is unchanged. A target without a site (a hook learned
+  later, or an unbaked copy) falls back to patching code at runtime. Status
+  `hook.install` counts both.
+- **Backgrounds go in where a div paints them.** On 2498, writing CSS into the
+  style computed at prepaint isn't enough: what the div paints with doesn't
+  carry it. `Style::paint` for `Div` is hooked as well (x0 is the `Style`, x1
+  points at its bounds). CSS goes into that style for the element on top of the
+  paint stack. When that element isn't tracked, it goes to the styled element
+  whose box is exactly those bounds (outermost of a wrapper chain, once per
+  frame). GPUI then draws the background itself, in the right place, order and
+  clip. Status `css.applied` reports "div style paints".
 - **Must not break Phoenix.** Unknown property or offset means skip it; a hook that
   fails to resolve disables its tier and is logged (`betterdiscord::status`).
 - **Fast.** Matching runs when the tree changes, not per frame. Per-frame work is
@@ -52,14 +75,29 @@ class names. All of them exist in both reference builds:
 | GPUI element kind (`Div`/`Stateful<Div>`, `StyledText`/`&str`, `Img`, `Svg`, `Anchored`, `Deferred`, `Surface`, …) | — | **tag name** (`bd_css::element::ElementKind`) | `div`, `text`, `img`, `svg`, `anchored` |
 | Named `ElementId`s (`div().id("…")`): local, NOT unique (§3.0) | ~10k kebab-case names | **`#id`** + `[gpui-index]` + `[gpui-path]` | `#message[gpui-index="42"]` |
 | GPUI groups (`.group("…")`, used by `group_hover`) | subset of the above | **class** | `.friend-row` |
-| View / entity type (`std::any::type_name`) | 3,141 | **class** (kebab of last segment) + exact attribute | `.profile-view`, `[view="discord_desktop_profile::nav::profile::ProfileView"]` |
-| Module path of the view type | per type | one **class per module segment** (incl. crate) | `.discord-desktop-profile .nav .profile` |
-| **Components** (`impl RenderOnce`, `#[derive(IntoElement)]`): the element a component's `render` returns (decision 2026-11-30: styling follows Phoenix's components, not AccessKit) | 922 types with their own `render` (2233; 917 on 2208, 8 added / 3 removed) | **classes**, same rule as views (short + one per module segment), on the returned element; nested components stack; exact innermost type in `[component=…]` | `img.avatar.list-row.components.mana-gpui`, `[component$="::Slider"]` |
-| Phoenix's own element types (`impl Element`, e.g. `mana_gpui::components::clickable::Clickable`, `mana_html::one_text::OneText`) (user decision 2026-11-29) | ~120 | **classes**, same rule as views: short class + one class per module segment, + exact `[element="…"]`. Wrappers put them on their child element; leaves become a node whose tag is the closest kind (`text`, `img`, else `div`) | `div.clickable.components.mana-gpui`, `text.one-text`, `[element$="::Clickable"]` |
+| View / entity type (`std::any::type_name`, read from the running app, so it holds on stripped builds) | 3,141 | **class**: kebab of the last segment only, + exact attribute | `.profile-view`, `[view="discord_desktop_profile::nav::profile::ProfileView"]` |
+| Ids sharing a prefix: the closest common ancestor of two or more different ids whose first two or more hyphen segments match | per frame (3 on the 2498 Friends page) | **class** = the shared prefix | `.active-now`, `.guild-badge` |
+| **Components** (`impl RenderOnce`) | 922 types with their own `render` (2233) | **attribute only**: exact innermost type in `[component=…]`, for debugging (no class, see below) | `[component$="::Slider"]` |
+| Phoenix's own element types (`impl Element`, e.g. `Clickable`, `OneText`) | ~120 | **attribute only**: `[element="…"]`. Wrappers still fold onto their child; leaves become a node tagged with the closest kind | `[element$="::Clickable"]` |
 | AccessKit role / state (**being removed from CSS**, 2026-11-30: roles and labels describe accessibility, not Discord's UI; the GPUI tree replaces them) | per node | **attributes** + pseudo-classes | `[role=button]`, `[aria-label="Friends"]`, `:checked`, `:disabled`, `[aria-selected=true]` |
 | Discord's own node style (original, pre-cascade) | per node | **attributes** named after CSS properties | `[display=flex]`, `[background-color^="#5865"]` |
 | Interactivity state | per node | **pseudo-classes** | `:hover`, `:active`, `:focus`, `:focus-visible` |
 | Tree position | per node | structural | `>`, `+`, `~`, `:nth-child()`, `:has()` |
+
+**Which names become classes (decision 2026-12-05).** A class exists only if
+the running app hands BD the name, with no symbols and no matching: view types
+(GPUI keeps their type name), `.group("…")` names, and the id-prefix rule above.
+Not classes any more:
+
+- **Module and crate segments.** 255 types changed crate between 2233 and 2498,
+  and canary 2.0.100809 keeps only 544 of 997 component paths.
+- **Component and `impl Element` types.** Their names come only from the symbols
+  file on stripped builds. A one-hook runtime reader was tried on 2498: it named
+  5 of 51 components, 3 of them wrongly.
+
+The full paths stay as `[view]`, `[component]` and `[element]` attributes for
+the inspector. They are not a theme API. `docs/class-naming-proposal.md` has
+the measurements.
 
 ### 3.0 Element ids are not unique
 
@@ -87,15 +125,12 @@ no invented vocabulary, no hash classes):
 - Class names are lowercase kebab-case, and the same type always yields the same name
   (`ProfileView` → `profile-view`). The exact Rust path is in the `view` attribute.
 - **Short names can collide** (build 2233: 56 of 2,153 distinct view types share a
-  short class, mostly generic ones: ~115 devtools `Panel`s, ~30 `State`s; with one
-  module class only 4 stay ambiguous). So a view's root element also
-  gets **one class per module segment**: `devtools::panels::a11y::Panel` →
-  `.panel .a11y .panels .devtools .ui .discord-desktop-devtools`. `.panel` = every
-  panel, `.a11y.panel` = just that one. These names don't depend on the rest of the
-  build, so a new same-named type elsewhere never changes yours. The inspector shows
-  the short class first and folds module classes away. Generator: `bd_css::naming`
-  (CamelCase/snake_case → kebab, generics dropped from classes but kept in `view`,
-  duplicates removed); validated against every real type name in build 2233.
+  short class, mostly generic ones: ~115 devtools `Panel`s, ~30 `State`s). Module
+  classes used to tell them apart (`.a11y.panel`); since 2026-12-05 they're
+  gone, because module paths move between builds. Use the exact attribute
+  instead: `[view$="::a11y::Panel"]`. Generator: `bd_css::naming`
+  (CamelCase/snake_case → kebab, generics dropped from classes but kept in
+  `view`). Validated against every real type name in build 2233.
 - **Rename migration.** When Discord renames or moves something, BD ships a rename
   table per Phoenix build (`.message-view` → `.chat-message-view`, `#message` →
   `#chat-message`, a split → `.a, .b`). It is applied to theme selectors at parse
@@ -163,7 +198,12 @@ no invented vocabulary, no hash classes):
   - `LocalName`, `Identifier` and `AttrValue` are interned strings.
   - Non-tree-structural pseudo-classes: `:hover :active :focus :focus-visible
     :disabled :checked :selected :expanded :view()`.
-  - Pseudo-elements: rejected with a clear error today; switched on in stages (§6.2).
+  - Pseudo-elements: `::before` and `::after` (also with one colon), matched with
+    `MatchingMode::ForStatelessPseudoElement`; their rules sit in a bucket of
+    their own and `StyleEngine::compute_pseudo` works them out from the element's
+    style (they inherit it). A box exists only with a `content` string. Others
+    (`::marker`, `::placeholder` …) are rejected with an error, and `bd_css::query`
+    rejects all of them (a query returns nodes).
 - **At-rules**:
   - `@media`, evaluated **per window** (main, popouts and overlay each have their own size):
     `width`/`height` (incl. range syntax), `orientation`, `resolution`,
@@ -233,10 +273,23 @@ no invented vocabulary, no hash classes):
 - These properties can be overridden on the `#[repr(C)]` primitives:
   - `background-color` and `background` (solid and linear gradients, the kinds GPUI
     supports): Quad background
-  - `border-color`, `border-*-width`, `border-radius`, `border-style`: Quad
+  - `border-color`, `border-*-width`: written into the div's `Style` when it is
+    computed (`border_widths`, `border_color`), so taffy lays the border out and
+    GPUI draws it. Their offsets are learnt at runtime, matching the widths and
+    colour of quads painted from known styles (status `css.border`).
+  - `border-radius`: Quad, including fills no element owns (translucent tints,
+    or ones Phoenix's own elements draw), which take the radius of the element
+    whose box they fill, else of the innermost painting element around them.
+    Images too: `PolychromeSprite`'s corner radii (+80, after the content mask
+    in the shader's order), written only over values that read as radii.
+    Shapes baked into an image or mask (server icons, avatars) can't be
+    squared this way.
+  - `border-style`: Quad
   - `box-shadow`: Shadow primitive
   - `opacity`: alpha multiplied into every primitive in the subtree
-  - `color`: MonochromeSprite (glyph) color
+  - `color`: goes into the text style the text is laid out with (`TextStyleRefinement`'s
+    `color`, found from its `Debug` impl), so Phoenix draws the glyphs in it. Only
+    where that field isn't found are glyph colours changed on the MonochromeSprite.
   - `visibility:hidden`: drop the subtree's primitives but keep its layout
   - `filter: brightness()`/`grayscale()` and `mix-blend` subsets: color math on primitives
 - Primitive layouts are verified once per build against the Metal shader's struct
@@ -310,6 +363,25 @@ so a theme's settings block is shared between web and Phoenix; only selectors di
 | 1b. Painted text/icons | `content: "text"` via GPUI's text system, `content: url()` as an image | labels, icon glyphs, image icons | text tier (v2), §6.3 |
 | 2. Real elements | injected GPUI children that take part in layout | in-flow pseudo-elements, as on the web | element injection |
 
+**Built (2026-12-05): text boxes drawn by GPUI** (between 1b and 2). For each box,
+`macos/generated.rs` builds `div().child(SharedString)` with Phoenix's own functions
+(`div`, `Div::child::<AnyElement>`, `AnyElement::new::<Div>`,
+`SharedString::into_any_element`), all resolved by name:
+
+1. When its element ends painting, BD lays the box out as a root of its own
+   (`AnyElement::layout_as_root`, MaxContent both ways) under the text style in
+   effect there, with the box's font and colour written on top. Then it prepaints
+   the box at the element's box plus `top`/`left` (or `right`/`bottom`) with
+   `prepaint_at`.
+2. When the view the element is in ends, BD paints the box (`AnyElement::paint`)
+   under the clip the element started with. A view GPUI keeps cached replays it
+   with the rest. This is the same split GPUI uses for deferred elements.
+
+The div's CSS (background, padding, corners …) goes into its `Style` at
+`compute_style_internal`, the one hook not muted while BD calls into GPUI
+(`hook::muted`; other hooks don't see the box, which isn't in the tree). The box
+takes no room in its element's layout.
+
 Phoenix-specific parts (`::placeholder`, `::selection`, scrollbars) can later map
 to real GPUI parts as BD pseudo-elements.
 
@@ -333,7 +405,7 @@ Any `url()` works (`background-image`, `content`, image settings), not only loca
 | Source | Where | Notes |
 |---|---|---|
 | Theme settings | `theme-settings.json` | per-theme `:root` sheet from `@property` settings (§6.1), above themes, below Custom CSS |
-| Theme files | `…/BetterDiscord Phoenix/themes/*.theme.css` | BD meta header `/** @name … @author … @version … */`, enable/disable in `themes.json`, hot-reloaded with fs notify |
+| Theme files | `…/BetterDiscord Phoenix/themes/*.css` (`.theme.css` by convention; `BD_THEMES_DIR` overrides) | BD meta header `/** @name … @author … @version … @description … */`; told apart by file name. Switched on in `themes.json` (`{"enabled": [files]}`; a new theme starts off), live from the inspector's Addons tab (`addons.set`). Applied at the theme origin, under custom.css. Hot reload with fs notify: not yet (switching one on or off rereads them) |
 | Custom CSS box | settings UI (later) → `custom.css` | highest normal origin |
 | Plugins | ABI v2 imports `style_add(css) -> handle`, `style_remove(handle)`, `selector_for(node)` | scoped per plugin, removed on unload |
 | Inspector | new **Styles** pane | matched rules with specificity and origin, computed values, live edit (temporary origin), "Copy selector", "not supported" hints |

@@ -10,7 +10,8 @@ use crate::var::{resolve_customs, substitute};
 use cssparser::ToCss;
 use selectors::context::{MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode, SelectorCaches};
 use selectors::matching::matches_selector;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
 use std::sync::Arc;
 
 /// Where a stylesheet comes from, lowest priority first (user decision,
@@ -61,6 +62,8 @@ struct CompiledRule {
 	order: u32,
 	/// enclosing @media conditions, all must match (evaluated per window)
 	media: Arc<Vec<crate::media::MediaList>>,
+	/// the `::before`/`::after` this rule styles (None: the element itself)
+	pseudo: Option<crate::selector::PseudoElement>,
 }
 
 /// One matched rule, for tooling (inspector Styles pane).
@@ -135,6 +138,8 @@ struct RuleBuckets {
 	by_class: HashMap<String, Vec<u32>>,
 	by_tag: HashMap<String, Vec<u32>>,
 	any: Vec<u32>,
+	/// `::before`/`::after` rules: tested only by `compute_pseudo`
+	pseudo: Vec<u32>,
 }
 
 impl RuleBuckets {
@@ -142,6 +147,10 @@ impl RuleBuckets {
 		use selectors::parser::Component;
 		let mut b = RuleBuckets::default();
 		for (i, r) in rules.iter().enumerate() {
+			if r.pseudo.is_some() {
+				b.pseudo.push(i as u32);
+				continue;
+			}
 			let (mut id, mut class, mut tag) = (None, None, None);
 			for c in r.selector.iter() {
 				match c {
@@ -344,6 +353,7 @@ impl StyleEngine {
 							layer: layer_rank,
 							order: *order,
 							media: media.clone(),
+							pseudo: sel.pseudo_element().copied(),
 						});
 					}
 					*order += 1;
@@ -433,9 +443,62 @@ impl StyleEngine {
 	/// Compute with an explicit media context (the node's window).
 	pub fn compute_in<N: StyleNode>(&self, node: N, parent: Option<&ComputedStyle>, media: &MediaContext) -> ComputedStyle {
 		let rules = self.matching(node, media);
+		self.cascade(&rules, parent, media)
+	}
+
+	/// Whether any rule styles a `::before` or `::after`.
+	pub fn has_pseudo_rules(&self) -> bool {
+		!self.buckets.pseudo.is_empty()
+	}
+
+	/// The style of `node`'s `pe` pseudo-element, given the node's own
+	/// computed style (its parent, for inheritance). None when no rule gives
+	/// it `content` (CSS: no `content`, `none` or `normal` → no box).
+	pub fn compute_pseudo<N: StyleNode>(&self, node: N, pe: crate::selector::PseudoElement, own: &ComputedStyle) -> Option<ComputedStyle> {
+		self.compute_pseudo_in(node, pe, own, &self.media.clone())
+	}
+
+	pub fn compute_pseudo_in<N: StyleNode>(
+		&self,
+		node: N,
+		pe: crate::selector::PseudoElement,
+		own: &ComputedStyle,
+		media: &MediaContext,
+	) -> Option<ComputedStyle> {
+		if self.buckets.pseudo.is_empty() {
+			return None;
+		}
+		let mut caches = SelectorCaches::default();
+		let bloom = ancestor_bloom(node);
+		let mut ctx: MatchingContext<BdImpl> = MatchingContext::new(
+			MatchingMode::ForStatelessPseudoElement,
+			bloom.as_deref(),
+			&mut caches,
+			QuirksMode::NoQuirks,
+			NeedsSelectorFlags::No,
+			MatchingForInvalidation::No,
+		);
+		let rules: Vec<&CompiledRule> = self
+			.buckets
+			.pseudo
+			.iter()
+			.map(|&i| &self.rules[i as usize])
+			.filter(|r| r.pseudo == Some(pe))
+			.filter(|r| r.media.iter().all(|m| m.matches(media)))
+			.filter(|r| matches_selector(&r.selector, 0, Some(&r.hashes), El(node), &mut ctx))
+			.collect();
+		if rules.is_empty() {
+			return None;
+		}
+		let style = self.cascade(&rules, Some(own), media);
+		matches!(style.get(PropertyId::Content), Some(Value::Text(_))).then_some(style)
+	}
+
+	/// The computed style from the rules that matched (any order).
+	fn cascade(&self, rules: &[&CompiledRule], parent: Option<&ComputedStyle>, media: &MediaContext) -> ComputedStyle {
 		// (important, origin, layer', specificity, order, index) — ascending = later wins
 		let mut decls: Vec<((bool, Origin, u32, u32, u32, usize), &Declaration)> = vec![];
-		for r in &rules {
+		for r in rules {
 			for (k, d) in r.decls.iter().enumerate() {
 				let layer = if d.important { u32::MAX - r.layer } else { r.layer };
 				decls.push(((d.important, r.origin, layer, r.specificity, r.order, k), d));
@@ -446,26 +509,14 @@ impl StyleEngine {
 		let parent_font = parent.map(|p| p.font_size).unwrap_or(self.root_font_size);
 
 		// custom properties (inherit by default)
-		let mut raw_custom: BTreeMap<String, String> = parent.map(|p| p.custom.as_ref().clone()).unwrap_or_default();
-		for (_, d) in decls.iter().filter(|(_, d)| d.parsed == DeclValue::Custom) {
-			match d.value.trim().to_ascii_lowercase().as_str() {
-				"initial" => {
-					raw_custom.remove(&d.name);
-				}
-				"inherit" | "unset" => match parent.and_then(|p| p.custom.get(&d.name)) {
-					Some(v) => {
-						raw_custom.insert(d.name.clone(), v.clone());
-					}
-					None => {
-						raw_custom.remove(&d.name);
-					}
-				},
-				_ => {
-					raw_custom.insert(d.name.clone(), d.value.clone());
-				}
-			}
-		}
-		let custom = resolve_customs(&raw_custom);
+		// (none declared here: the parent's, already resolved, shared as they
+		// are; every node under a `:root` full of them would copy and resolve
+		// them all again otherwise)
+		let custom: Arc<BTreeMap<String, String>> = if !decls.iter().any(|(_, d)| d.parsed == DeclValue::Custom) {
+			parent.map(|p| p.custom.clone()).unwrap_or_default()
+		} else {
+			Arc::new(own_customs(parent, &decls))
+		};
 
 		// properties: inherited ones start from the parent
 		let mut props: BTreeMap<PropertyId, Value> = parent
@@ -534,11 +585,7 @@ impl StyleEngine {
 			_ => parent_font,
 		};
 
-		ComputedStyle {
-			props,
-			custom: Arc::new(custom),
-			font_size,
-		}
+		ComputedStyle { props, custom, font_size }
 	}
 
 	/// Length context for resolving this style's lengths.
@@ -557,4 +604,29 @@ impl StyleEngine {
 			viewport_h: self.media.height,
 		}
 	}
+}
+
+/// The custom properties of a node that declares some: the parent's, with
+/// its own declarations (in cascade order) over them, `var()`s resolved.
+fn own_customs(parent: Option<&ComputedStyle>, decls: &[(impl Sized, &Declaration)]) -> BTreeMap<String, String> {
+	let mut raw_custom: BTreeMap<String, String> = parent.map(|p| p.custom.as_ref().clone()).unwrap_or_default();
+	for (_, d) in decls.iter().filter(|(_, d)| d.parsed == DeclValue::Custom) {
+		match d.value.trim().to_ascii_lowercase().as_str() {
+			"initial" => {
+				raw_custom.remove(&d.name);
+			}
+			"inherit" | "unset" => match parent.and_then(|p| p.custom.get(&d.name)) {
+				Some(v) => {
+					raw_custom.insert(d.name.clone(), v.clone());
+				}
+				None => {
+					raw_custom.remove(&d.name);
+				}
+			},
+			_ => {
+				raw_custom.insert(d.name.clone(), d.value.clone());
+			}
+		}
+	}
+	resolve_customs(&raw_custom)
 }

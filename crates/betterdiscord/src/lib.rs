@@ -12,6 +12,7 @@ pub mod netpolicy;
 pub mod plugins;
 pub mod scan;
 pub mod status;
+pub mod themes;
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;

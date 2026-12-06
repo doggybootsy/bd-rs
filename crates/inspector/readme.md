@@ -20,7 +20,8 @@ Panels:
 - **Views**: native window/view hierarchy (incl. `GPUIView` + its Metal layer);
   select a node to highlight it live in Phoenix
 - **Console**: live BetterDiscord runtime logs with level/text filters
-- **Plugins**: loaded WASM plugins and their state
+- **Addons**: themes (the themes folder) and WASM plugins, each switched on or off
+  live (`addons.set`; kept in `themes.json` / `plugins.json`)
 - **Runtime**: version, Phoenix build, frames, hook status
 
 Planned: GPUI element tree view, network requests, style editing.

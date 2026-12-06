@@ -70,7 +70,7 @@ pub fn node(
 	n.id = identifier.filter(|s| !s.is_empty()).map(str::to_owned);
 	n.state = state_bits(states);
 	if let Some(v) = view.and_then(crate::naming::view_names) {
-		n.classes = v.classes();
+		n.classes = vec![v.short.clone()];
 		n.attrs.push(("view".into(), v.view));
 	}
 	n

@@ -86,12 +86,138 @@ fn node(t: &[u8], p: usize, mut each_child: impl FnMut(&[u8], usize)) -> Option<
 	})
 }
 
+/// Ends a trie written by [`build_trie`], after the root's offset (u64 LE).
+const BAKED_MAGIC: &[u8; 8] = b"BDSYMS01";
+
 /// The orphaned trie's top node: the last node in the region, with several
-/// children, all in range, ending at the region's end.
+/// children, all in range, ending at the region's end. A trie written by
+/// [`build_trie`] names its root in a trailer instead.
 pub fn find_orphan_root(t: &[u8]) -> Option<usize> {
+	if let Some(rest) = t.strip_suffix(BAKED_MAGIC) {
+		let root = u64::from_le_bytes(rest.get(rest.len().checked_sub(8)?..)?.try_into().ok()?) as usize;
+		return node(t, root, |_, _| {}).is_some().then_some(root);
+	}
 	let from = t.len().saturating_sub(64 << 10);
 	(from..t.len())
 		.find(|&s| node(t, s, |_, _| {}).is_some_and(|n| n.terminal.is_none() && n.children >= 4 && n.end + 8 >= t.len() && n.end <= t.len()))
+}
+
+/// Every regular export (no re-exports or resolvers) of the orphaned trie in
+/// `trie`: `each(name, offset from the image header)`, names with Mach-O's
+/// leading `_` (`__R…` for Rust).
+pub fn walk(trie: &[u8], mut each: impl FnMut(&[u8], u64)) -> Result<(), String> {
+	let root = find_orphan_root(trie).ok_or("no orphaned export trie (symbols stripped?)")?;
+	let mut name: Vec<u8> = b"_".to_vec(); // the root node is below Mach-O's leading '_'
+	// (node offset, prefix length of the parent, label start, label len)
+	let mut stack: Vec<(usize, usize, usize, usize)> = vec![(root, 1, 0, 0)];
+	let mut seen = vec![0u64; trie.len().div_ceil(64)];
+	let base = trie.as_ptr() as usize;
+	while let Some((p, plen, lstart, llen)) = stack.pop() {
+		let (w, b) = (p / 64, p % 64);
+		if seen[w] & (1 << b) != 0 {
+			continue;
+		}
+		seen[w] |= 1 << b;
+		name.truncate(plen);
+		name.extend_from_slice(&trie[lstart..lstart + llen]);
+		let here = name.len();
+		let Some(n) = node(trie, p, |label, child| {
+			stack.push((child, here, label.as_ptr() as usize - base, label.len()));
+		}) else {
+			continue;
+		};
+		let Some((flags, off)) = n.terminal else { continue };
+		if flags & 0x18 == 0 {
+			each(&name, off);
+		}
+	}
+	Ok(())
+}
+
+fn put_uleb(out: &mut Vec<u8>, mut v: u64) {
+	loop {
+		let b = (v & 0x7f) as u8;
+		v >>= 7;
+		if v == 0 {
+			out.push(b);
+			return;
+		}
+		out.push(b | 0x80);
+	}
+}
+
+/// Write an export trie that [`walk`] (and so [`SymbolTable`]) reads back:
+/// `entries` are (name with Mach-O's leading `_`, offset from the image
+/// header). Nodes are written children first, so the root is the last node;
+/// a trailer (root offset, [`BAKED_MAGIC`]) tells [`find_orphan_root`] where
+/// it is. Duplicate names keep their first offset.
+pub fn build_trie(entries: &[(Vec<u8>, u64)]) -> Result<Vec<u8>, String> {
+	let mut keys: Vec<(&[u8], u64)> = entries.iter().filter_map(|(n, o)| Some((n.strip_prefix(b"_")?, *o))).collect();
+	if keys.iter().any(|(k, _)| k.contains(&0)) {
+		return Err("a name contains NUL".into());
+	}
+	keys.sort_by(|a, b| a.0.cmp(b.0));
+	keys.dedup_by(|a, b| a.0 == b.0);
+	let mut out = Vec::with_capacity(keys.iter().map(|k| k.0.len()).sum::<usize>() / 2);
+	fn lcp(a: &[u8], b: &[u8]) -> usize {
+		a.iter().zip(b).take_while(|(x, y)| x == y).count()
+	}
+	fn write_node(out: &mut Vec<u8>, terminal: Option<u64>, children: &[(&[u8], usize)]) -> Result<usize, String> {
+		if children.len() > 255 {
+			return Err("trie node with more than 255 children".into());
+		}
+		let at = out.len();
+		match terminal {
+			Some(off) => {
+				let mut t = vec![0u8]; // flags: regular
+				put_uleb(&mut t, off);
+				put_uleb(out, t.len() as u64);
+				out.extend_from_slice(&t);
+			}
+			None => out.push(0),
+		}
+		out.push(children.len() as u8);
+		for (label, child) in children {
+			out.extend_from_slice(label);
+			out.push(0);
+			put_uleb(out, *child as u64);
+		}
+		Ok(at)
+	}
+	/// `keys` share their first `depth` bytes; group them by `split(key)`
+	/// bytes past `depth` (at least one) and write the subtree.
+	fn build<'a>(out: &mut Vec<u8>, keys: &[(&'a [u8], u64)], depth: usize, root: bool) -> Result<usize, String> {
+		let mut terminal = None;
+		let mut rest = keys;
+		if let Some((k, off)) = rest.first()
+			&& k.len() == depth
+		{
+			terminal = Some(*off);
+			rest = &rest[1..];
+		}
+		let mut children: Vec<(&'a [u8], usize)> = vec![];
+		while let Some((first, _)) = rest.first() {
+			let width = if root { 4.min(first.len() - depth).max(1) } else { 1 };
+			let head = &first[depth..depth + width];
+			let n = rest
+				.iter()
+				.take_while(|(k, _)| k.len() >= depth + width && &k[depth..depth + width] == head)
+				.count();
+			let group = &rest[..n];
+			let end = depth + lcp(&group[0].0[depth..], &group[n - 1].0[depth..]);
+			let child = build(out, group, end, false)?;
+			children.push((&first[depth..end], child));
+			rest = &rest[n..];
+		}
+		write_node(out, terminal, &children)
+	}
+	let root = build(&mut out, &keys, 0, true)?;
+	out.extend_from_slice(&(root as u64).to_le_bytes());
+	out.extend_from_slice(BAKED_MAGIC);
+	if find_orphan_root(&out) != Some(root) {
+		return Err("the written trie's root can't be found".into());
+	}
+	Ok(out)
 }
 
 impl SymbolTable {
@@ -100,43 +226,22 @@ impl SymbolTable {
 	/// prefilter on the mangled name) and then `keep` (on the demangled,
 	/// hash-free name) return true.
 	pub fn from_trie(trie: &[u8], keep_mangled: impl Fn(&[u8]) -> bool, keep: impl Fn(&str) -> bool) -> Result<SymbolTable, String> {
-		let root = find_orphan_root(trie).ok_or("no orphaned export trie (symbols stripped?)")?;
 		let mut table = SymbolTable::default();
-		let mut name: Vec<u8> = b"_".to_vec(); // the root node is below Mach-O's leading '_'
-		// (node offset, prefix length of the parent, label start, label len)
-		let mut stack: Vec<(usize, usize, usize, usize)> = vec![(root, 1, 0, 0)];
-		let mut seen = vec![0u64; trie.len().div_ceil(64)];
-		let base = trie.as_ptr() as usize;
-		while let Some((p, plen, lstart, llen)) = stack.pop() {
-			let (w, b) = (p / 64, p % 64);
-			if seen[w] & (1 << b) != 0 {
-				continue;
-			}
-			seen[w] |= 1 << b;
-			name.truncate(plen);
-			name.extend_from_slice(&trie[lstart..lstart + llen]);
-			let here = name.len();
-			let Some(n) = node(trie, p, |label, child| {
-				stack.push((child, here, label.as_ptr() as usize - base, label.len()));
-			}) else {
-				continue;
-			};
-			let Some((flags, off)) = n.terminal else { continue };
-			// regular, non-reexport, non-resolver exports only
-			if flags & 0x18 != 0 || !name.starts_with(b"__R") {
-				continue;
+		walk(trie, |name, off| {
+			if !name.starts_with(b"__R") {
+				return;
 			}
 			table.rust_symbols += 1;
-			if !keep_mangled(&name) {
-				continue;
+			if !keep_mangled(name) {
+				return;
 			}
-			let Ok(mangled) = std::str::from_utf8(&name[1..]) else { continue };
-			let Ok(d) = rustc_demangle::try_demangle(mangled) else { continue };
+			let Ok(mangled) = std::str::from_utf8(&name[1..]) else { return };
+			let Ok(d) = rustc_demangle::try_demangle(mangled) else { return };
 			let demangled = format!("{d:#}");
 			if keep(&demangled) {
 				table.names.entry(demangled).or_default().push(off as usize);
 			}
-		}
+		})?;
 		for v in table.names.values_mut() {
 			v.sort_unstable();
 			v.dedup();
@@ -164,7 +269,14 @@ impl SymbolTable {
 					.split(|c: char| !(c.is_alphanumeric() || c == '_'))
 					.filter(|s| !s.is_empty() && !PRIMITIVES.contains(s) && s.parse::<u64>().is_err())
 					.collect();
-				let last = enc(ids.last().copied().unwrap_or_default());
+				// (a generic instance, `f::<T>`, ends in its arguments: `T`
+				// isn't the name it ends with, and only its identifiers are
+				// checked; the demangled name is compared exactly after)
+				let last = if w.ends_with('>') && w.contains("::<") {
+					String::new()
+				} else {
+					enc(ids.last().copied().unwrap_or_default())
+				};
 				ids.sort_unstable();
 				ids.dedup();
 				(last, ids.into_iter().map(enc).collect())
@@ -200,9 +312,7 @@ impl SymbolTable {
 				});
 			}
 		}
-		out.sort_by(|a, b| a.offset.cmp(&b.offset));
-		out.dedup_by_key(|r| r.offset);
-		Ok(out)
+		Ok(one_type_per_offset(out, |r| (r.offset, r.ty.as_str())))
 	}
 
 	/// Every `<T as gpui::element::Element>::request_layout`, `::prepaint`
@@ -227,9 +337,7 @@ impl SymbolTable {
 				});
 			}
 		}
-		out.sort_by_key(|e| e.offset);
-		out.dedup_by_key(|e| e.offset);
-		Ok(out)
+		Ok(one_type_per_offset(out, |e| (e.offset, e.ty.as_str())))
 	}
 
 	/// Every `<gpui::element::Drawable<E>>::request_layout`: GPUI's per-type
@@ -246,9 +354,7 @@ impl SymbolTable {
 			let ty = &name["<gpui::element::Drawable<".len()..name.len() - ">>::request_layout".len()];
 			out.extend(offs.iter().map(|&o| (ty.to_owned(), o)));
 		}
-		out.sort_by_key(|e| e.1);
-		out.dedup_by_key(|e| e.1);
-		Ok(out)
+		Ok(one_type_per_offset(out, |e| (e.1, e.0.as_str())))
 	}
 
 	/// Offsets (from the image header) of every symbol with this exact name.
@@ -395,6 +501,26 @@ fn strip_crate_suffix(m: &[u8]) -> Option<&[u8]> {
 	})
 }
 
+/// One entry per offset, sorted by offset. An offset named for several types
+/// (identical functions the linker folded into one) is dropped: a hook there
+/// can't tell which type it is running for.
+fn one_type_per_offset<T>(mut v: Vec<T>, key: impl Fn(&T) -> (usize, &str)) -> Vec<T> {
+	v.sort_by(|a, b| key(a).cmp(&key(b)));
+	let mut out: Vec<usize> = Vec::with_capacity(v.len());
+	let mut i = 0;
+	while i < v.len() {
+		let (off, ty) = key(&v[i]);
+		let n = v[i..].iter().take_while(|e| key(e).0 == off).count();
+		let mixed = v[i..i + n].iter().any(|e| key(e).1 != ty);
+		i += n;
+		if !mixed {
+			out.push(i - n);
+		}
+	}
+	let keep: std::collections::HashSet<usize> = out.into_iter().collect();
+	v.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, e)| e).collect()
+}
+
 /// Mangled-name prefilter: true if the v0 name contains the identifier
 /// `ident` (encoded `<len><ident>`).
 pub fn mangled_has_ident(mangled: &[u8], ident: &str) -> bool {
@@ -404,7 +530,33 @@ pub fn mangled_has_ident(mangled: &[u8], ident: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-	use super::ends_with_ident;
+	use super::{build_trie, ends_with_ident, walk};
+
+	#[test]
+	fn written_trie_reads_back() {
+		let mut names: Vec<(Vec<u8>, u64)> = [
+			"__RNvNtCs1_4gpui6window10text_style",
+			"__RNvNtCs1_4gpui6window4text",
+			"__RNvNtCs1_4gpui6window",
+			"__RINvNtCs1_4core3ptr13drop_in_placeE",
+			"__RNCNvCs1_3app4main0",
+			"__RNvMs_Cs1_3app3Foo3new",
+			"_OBJC_CLASS_x",
+		]
+		.iter()
+		.enumerate()
+		.map(|(i, n)| (n.as_bytes().to_vec(), 0x1000 + i as u64 * 0x1234567))
+		.collect();
+		for i in 0..400u64 {
+			names.push((format!("__RNvCs1_3app{}f{i}", 1 + i.to_string().len()).into_bytes(), i * 4));
+		}
+		let trie = build_trie(&names).unwrap();
+		let mut back = vec![];
+		walk(&trie, |n, o| back.push((n.to_vec(), o))).unwrap();
+		back.sort();
+		names.sort();
+		assert_eq!(back, names);
+	}
 
 	#[test]
 	fn ident_at_the_end_of_a_mangled_name() {

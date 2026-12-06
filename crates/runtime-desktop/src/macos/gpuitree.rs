@@ -29,9 +29,11 @@ use betterdiscord::apple::symbols::{RenderKind, SymbolTable, mangled_has_ident};
 use betterdiscord::gpui_abi::{self, ElementIdAbi, GlobalIdAbi, RawId, SharedStringAbi, StrRef};
 use betterdiscord::hook;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+/// FxHash: keys here are addresses and hashes, nothing a caller controls.
+type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
+type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHasher>;
 
 const DRAW: &str = "<gpui::window::Window>::draw";
 const GROUP_PUSH: &str = "<gpui::elements::div::GroupHitboxes>::push";
@@ -47,14 +49,27 @@ const TO_TAFFY: &str = "<gpui::style::Style as gpui::taffy::ToTaffy<taffy::style
 /// a `StyleRefinement` onto a `Style`: where it keeps `position`
 const REFINE: &str = "<gpui::style::Style as refineable::Refineable>::refine";
 /// GPUI's insert into a window's set of dirty views
+/// every view's layout goes through it (`ViewElement<AnyView>`'s and each
+/// typed `ViewElement<Entity<T>>`'s, named or not): `(entity…, view)` with the
+/// view's `[fn][type name][len]` signature in `*x2`
+const REQUEST_LAYOUT_VIEW: &str = "gpui::view::request_layout_view";
+/// where a cached view renders and lays out its element (when its cache
+/// can't be reused)
+const PREPAINT_VIEW: &str = "gpui::view::prepaint_view";
 const DIRTY_SET_INSERT: &str = "<hashbrown::map::HashMap<gpui::app::entity_map::EntityId, (), rustc_hash::FxBuildHasher>>::insert";
 /// the window's text style: where it keeps its stack of them
 const TEXT_STYLE: &str = "<gpui::window::Window>::text_style";
 /// a `TextStyleRefinement` onto a `TextStyle`: where it keeps font size/weight
 const TEXT_REFINE: &str = "<gpui::style::TextStyle as refineable::Refineable>::refine";
+/// a `TextStyleRefinement` printed: where it keeps `color`
+const TEXT_REFINEMENT_FMT: &str = "<gpui::style::TextStyleRefinement as core::fmt::Debug>::fmt";
 /// a div's style, computed right before it lays out / paints (returned
 /// through x8): CSS goes into it, so GPUI draws it as the element's own
 const COMPUTE_STYLE: &str = "<gpui::elements::div::Interactivity>::compute_style_internal";
+/// a div drawing its background and border (and its children between them)
+/// with the `Style` it paints with: CSS goes into that style here too (2498
+/// paints with the style it computed at prepaint)
+const STYLE_PAINT_DIV: &str = "<gpui::style::Style>::paint::<<gpui::elements::div::Interactivity>::paint<<gpui::elements::div::Div as gpui::element::Element>::paint::{closure#1}::{closure#0}>::{closure#1}::{closure#1}::{closure#0}>";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum K {
@@ -88,6 +103,264 @@ fn method(ty: &str, m: &str) -> String {
 	format!("<{ty} as gpui::element::Element>::{m}")
 }
 
+fn drawable_method(ty: &str, m: &str) -> String {
+	format!("<gpui::element::Drawable<{ty}>>::{m}")
+}
+
+/// Where `Drawable<T>` keeps its `T`: the offset from `Drawable<T>::prepaint`'s
+/// `self` (x0 at entry) of the x0 it calls `T::prepaint` (`element`) with.
+/// Registers are followed straight through the code (`mov`, `add #imm`,
+/// pre-indexed loads/stores that move their base); `None` if the call isn't
+/// there or x0 isn't `self` plus a constant then.
+fn element_offset_in_drawable(drawable_prepaint: usize, element: usize, len: usize) -> Option<usize> {
+	let len = len.min(4096);
+	let mut code = vec![0u8; len];
+	if len < 8 || !hook::safe_read(drawable_prepaint, &mut code) {
+		return None;
+	}
+	// register → self + offset, if known
+	let mut known: [Option<i64>; 32] = [None; 32];
+	known[0] = Some(0);
+	for (i, c) in code.chunks_exact(4).enumerate() {
+		let w = u32::from_le_bytes(c.try_into().unwrap());
+		let pc = drawable_prepaint + i * 4;
+		let (rd, rn) = ((w & 31) as usize, ((w >> 5) & 31) as usize);
+		if let Some((true, t)) = betterdiscord::arm64::decode_b(w, pc) {
+			if t == element {
+				return known[0].and_then(|o| usize::try_from(o).ok()).filter(|&o| o < 0x1000);
+			}
+			// a call clobbers the argument/scratch registers
+			known[..19].iter_mut().for_each(|k| *k = None);
+			continue;
+		}
+		if w & 0xffe0_ffe0 == 0xaa00_03e0 {
+			// mov xd, xm
+			known[rd] = known[((w >> 16) & 31) as usize];
+		} else if w & 0xff80_0000 == 0x9100_0000 {
+			// add xd, xn, #imm{, lsl 12}
+			let imm = (((w >> 10) & 0xfff) as i64) << if w & (1 << 22) != 0 { 12 } else { 0 };
+			known[rd] = if rn == 31 { None } else { known[rn].map(|o| o + imm) };
+		} else if w & 0x3b20_0c00 == 0x3800_0c00 || w & 0x3a80_0000 == 0x2980_0000 {
+			// ldr/str (immediate, pre-index) / ldp/stp (pre-index): the base moves
+			let imm = if w & 0x3a80_0000 == 0x2980_0000 {
+				let scale = if w >> 31 != 0 { 8 } else { 4 };
+				((((w >> 15) & 0x7f) as i64) << 57 >> 57) * scale
+			} else {
+				(((w >> 12) & 0x1ff) as i64) << 55 >> 55
+			};
+			if rn != 31 {
+				known[rn] = known[rn].map(|o| o + imm);
+			}
+			// the loaded register(s) (general ones: not q/d/s, bit 26)
+			if w & 0x0040_0000 != 0 && w & (1 << 26) == 0 {
+				known[rd] = None;
+				if w & 0x3a80_0000 == 0x2980_0000 {
+					known[((w >> 10) & 31) as usize] = None;
+				}
+			}
+		} else if rd != 31 && writes_rd(w) {
+			known[rd] = None;
+		}
+	}
+	None
+}
+
+/// `Window::with_image_cache::<Div::request_layout::{closure#1}>` and the
+/// slot of its closure that holds the `Div`: read off `Drawable<Div>`'s
+/// `request_layout` (whose inlined `Div` code calls it) given where the `Div`
+/// sits in the `Drawable` (from `Drawable<Div>::prepaint`'s call of `Div`'s).
+fn div_layout_closure(
+	img: &Image,
+	trie: &[u8],
+	wrapper: Option<usize>,
+	dprepaint: Option<usize>,
+	eprepaint: Option<usize>,
+) -> Result<(usize, usize), String> {
+	const NAME: &str = "<gpui::window::Window>::with_image_cache::<<gpui::elements::div::Div as gpui::element::Element>::request_layout::{closure#1}, gpui::taffy::LayoutId>";
+	let t = SymbolTable::from_trie(
+		trie,
+		|m| mangled_has_ident(m, "with_image_cache") && mangled_has_ident(m, "request_layout"),
+		|d| d == NAME,
+	)?;
+	let f = img.header + t.unique(NAME)?;
+	if img.function_len(f).is_none_or(|l| l < hook::PATCH_LEN) {
+		return Err(format!("{NAME}: not hookable"));
+	}
+	let (Some(w), Some(dp), Some(ep)) = (wrapper, dprepaint, eprepaint) else {
+		return Err("Div::request_layout: inlined, and Drawable<Div> not found".into());
+	};
+	let off = element_offset_in_drawable(dp, ep, img.function_len(dp).unwrap_or(0)).ok_or("Drawable<Div>: element offset not recognised")?;
+	let slot = closure_slot_of(w, img.function_len(w).unwrap_or(0), f, off as i64).ok_or("Div layout closure: slot of the Div not recognised")?;
+	Ok((f, slot))
+}
+
+/// In `caller`, at its call of `callee`: which 8-byte slot of the block x2
+/// points at holds `self + off` (x0 at entry). Registers and stack stores
+/// (`str`/`stp`/`stur` off sp or x29) are followed straight through.
+fn closure_slot_of(caller: usize, len: usize, callee: usize, off: i64) -> Option<usize> {
+	#[derive(Clone, Copy, PartialEq)]
+	enum V {
+		Me(i64),
+		Sp(i64),
+		Fp(i64),
+	}
+	let len = len.min(8192);
+	let mut code = vec![0u8; len];
+	if len < 8 || !hook::safe_read(caller, &mut code) {
+		return None;
+	}
+	let mut r: [Option<V>; 32] = [None; 32];
+	r[0] = Some(V::Me(0));
+	let (mut sp, mut fp) = (0i64, None::<i64>);
+	let mut mem: HashMap<(u8, i64), V> = HashMap::default();
+	let key = |v: V| match v {
+		V::Sp(o) => Some((0u8, o)),
+		V::Fp(o) => fp.map(|f| (0u8, f + o)),
+		V::Me(_) => None,
+	};
+	let _ = key;
+	for (i, c) in code.chunks_exact(4).enumerate() {
+		let w = u32::from_le_bytes(c.try_into().unwrap());
+		let pc = caller + i * 4;
+		let (rd, rn) = ((w & 31) as usize, ((w >> 5) & 31) as usize);
+		// base register value as a stack address (sp-relative, absolute in this frame)
+		let base = |n: usize, r: &[Option<V>; 32]| -> Option<i64> {
+			if n == 31 {
+				return Some(sp);
+			}
+			match r[n] {
+				Some(V::Sp(o)) => Some(o),
+				Some(V::Fp(o)) => fp.map(|f| f + o),
+				_ => None,
+			}
+		};
+		if let Some((link, t)) = betterdiscord::arm64::decode_b(w, pc) {
+			if link && t == callee {
+				let at = base(2, &r)?;
+				return (0..8)
+					.find(|&k| mem.get(&(0, at + 8 * k as i64)) == Some(&V::Me(off)))
+					.map(|k| k as usize);
+			}
+			if link {
+				r[..19].iter_mut().for_each(|k| *k = None);
+			}
+			continue;
+		}
+		if w & 0xffe0_ffe0 == 0xaa00_03e0 {
+			r[rd] = r[((w >> 16) & 31) as usize];
+		} else if w & 0xff80_0000 == 0x9100_0000 || w & 0xff80_0000 == 0xd100_0000 {
+			// add/sub xd, xn, #imm
+			let mut imm = (((w >> 10) & 0xfff) as i64) << if w & (1 << 22) != 0 { 12 } else { 0 };
+			if w & 0x4000_0000 != 0 {
+				imm = -imm;
+			}
+			let v = if rn == 31 {
+				Some(V::Sp(sp + imm))
+			} else {
+				r[rn].map(|v| match v {
+					V::Me(o) => V::Me(o + imm),
+					V::Sp(o) => V::Sp(o + imm),
+					V::Fp(o) => V::Fp(o + imm),
+				})
+			};
+			if rd == 31 {
+				if let Some(V::Sp(o)) = v {
+					sp = o;
+				}
+			} else if rd == 29 {
+				fp = match v {
+					Some(V::Sp(o)) => Some(o),
+					_ => None,
+				};
+				r[29] = Some(V::Fp(0));
+			} else {
+				r[rd] = v;
+			}
+		} else if w & 0x7fc0_0000 == 0x2900_0000 || w & 0xffc0_0000 == 0xf900_0000 || w & 0xffe0_0c00 == 0xf800_0000 {
+			// stores of x registers: stp (signed offset), str (unsigned), stur
+			let (imm, two) = if w & 0x7fc0_0000 == 0x2900_0000 {
+				(((((w >> 15) & 0x7f) as i64) << 57 >> 57) * 8, true)
+			} else if w & 0xffc0_0000 == 0xf900_0000 {
+				((((w >> 10) & 0xfff) as i64) * 8, false)
+			} else {
+				((((w >> 12) & 0x1ff) as i64) << 55 >> 55, false)
+			};
+			if w & 0x8000_0000 != 0 || w & 0xffe0_0c00 == 0xf800_0000 || w & 0xffc0_0000 == 0xf900_0000 {
+				if let Some(b) = base(rn, &r) {
+					let regs = if two { vec![rd, ((w >> 10) & 31) as usize] } else { vec![rd] };
+					for (k, x) in regs.into_iter().enumerate() {
+						let a = b + imm + 8 * k as i64;
+						match r[x] {
+							Some(V::Sp(o)) => {
+								mem.insert((0, a), V::Sp(o));
+							}
+							Some(V::Fp(o)) => {
+								if let Some(f) = fp {
+									mem.insert((0, a), V::Sp(f + o));
+								}
+							}
+							Some(v) => {
+								mem.insert((0, a), v);
+							}
+							None => {
+								mem.remove(&(0, a));
+							}
+						}
+					}
+				}
+			}
+		} else if w & 0x3b20_0c00 == 0x3800_0c00 || w & 0x3a80_0000 == 0x2980_0000 {
+			// pre-indexed: the base moves
+			let imm = if w & 0x3a80_0000 == 0x2980_0000 {
+				let scale = if w >> 31 != 0 { 8 } else { 4 };
+				((((w >> 15) & 0x7f) as i64) << 57 >> 57) * scale
+			} else {
+				(((w >> 12) & 0x1ff) as i64) << 55 >> 55
+			};
+			if rn == 31 {
+				sp += imm;
+			} else if let Some(v) = r[rn] {
+				r[rn] = Some(match v {
+					V::Me(o) => V::Me(o + imm),
+					V::Sp(o) => V::Sp(o + imm),
+					V::Fp(o) => V::Fp(o + imm),
+				});
+			}
+			if w & 0x0040_0000 != 0 && w & (1 << 26) == 0 {
+				r[rd] = None;
+			}
+		} else if rd != 31 && writes_rd(w) {
+			r[rd] = None;
+		}
+	}
+	None
+}
+
+/// Does the function at `f` (`len` bytes) call or branch to `target`?
+fn calls(f: usize, len: usize, target: usize) -> bool {
+	let len = len.min(64 << 10);
+	let mut code = vec![0u8; len];
+	if !hook::safe_read(f, &mut code) {
+		return false;
+	}
+	code.chunks_exact(4)
+		.enumerate()
+		.any(|(i, c)| betterdiscord::arm64::decode_b(u32::from_le_bytes(c.try_into().unwrap()), f + i * 4).is_some_and(|(_, t)| t == target))
+}
+
+/// Does this instruction (probably) write its bits 0-4 register? Stores,
+/// compares/tests (to xzr), branches and system instructions don't.
+fn writes_rd(w: u32) -> bool {
+	let op0 = (w >> 25) & 0xf;
+	match op0 {
+		// loads and stores: only loads write rt, and SIMD ones (bit 26) a q/d/s register
+		0b0100 | 0b0110 | 0b1100 | 0b1110 => w & (1 << 22) != 0 && w & (1 << 26) == 0,
+		// branches, exceptions, system
+		0b1010 | 0b1011 => false,
+		_ => true,
+	}
+}
+
 struct Abi {
 	s: SharedStringAbi,
 	g: GlobalIdAbi,
@@ -112,11 +385,43 @@ fn status(name: &str, ok: bool, detail: impl Into<String>) {
 	betterdiscord::status::set(name, ok, detail);
 }
 
+/// Function names for this build: the binary's own (orphaned) export trie,
+/// or, for a build shipped without one, the trie `bd symbols` made for it
+/// that the patcher put in the clone (`Contents/Resources/bd-symbols.trie`).
+fn symbol_trie(img: &Image) -> Result<&'static [u8], String> {
+	let own = img.exports_trie_bytes();
+	if let Some(t) = own.filter(|t| betterdiscord::apple::symbols::find_orphan_root(t).is_some()) {
+		return Ok(t);
+	}
+	let path = std::env::current_exe()
+		.map_err(|e| e.to_string())?
+		.parent()
+		.and_then(|d| d.parent())
+		.map(|c| c.join("Resources/bd-symbols.trie"))
+		.ok_or("no bundle")?;
+	match std::fs::read(&path) {
+		Ok(bytes) if betterdiscord::apple::symbols::find_orphan_root(&bytes).is_some() => {
+			status(
+				"gpui.names",
+				true,
+				format!("names from {} ({} MB, matched offline)", path.display(), bytes.len() >> 20),
+			);
+			Ok(Vec::leak(bytes))
+		}
+		Ok(_) => Err(format!("{} isn't a symbol trie", path.display())),
+		Err(_) if own.is_none() => Err("no export trie in the main image".into()),
+		Err(_) => Err("this build has no function names (stripped), and no bd-symbols.trie for it (`bd symbols <build>`)".into()),
+	}
+}
+
 pub fn init(img: &Image) {
 	let t = std::time::Instant::now();
-	let Some(trie) = img.exports_trie_bytes() else {
-		status("gpui.elements", false, "no export trie in the main image");
-		return;
+	let trie = match symbol_trie(img) {
+		Ok(t) => t,
+		Err(e) => {
+			status("gpui.elements", false, e);
+			return;
+		}
 	};
 	let mut wanted: Vec<String> = vec![
 		DRAW.into(),
@@ -134,11 +439,19 @@ pub fn init(img: &Image) {
 		TEXT_REFINE.into(),
 		DIRTY_SET_INSERT.into(),
 		COMPUTE_STYLE.into(),
+		REQUEST_LAYOUT_VIEW.into(),
+		PREPAINT_VIEW.into(),
+		TEXT_REFINEMENT_FMT.into(),
 	];
+	wanted.extend(super::generated::NAMES.iter().map(|n| (*n).to_owned()));
 	for (ty, _) in TYPES {
 		wanted.push(method(ty, "request_layout"));
 		wanted.push(method(ty, "prepaint"));
 		wanted.push(method(ty, "paint"));
+		// (for a type whose own request_layout is inlined into GPUI's wrapper)
+		wanted.push(drawable_method(ty, "request_layout"));
+		wanted.push(drawable_method(ty, "prepaint"));
+		wanted.push(drawable_method(ty, "paint"));
 	}
 	let refs: Vec<&str> = wanted.iter().map(String::as_str).collect();
 	let syms = match SymbolTable::for_names(trie, &refs) {
@@ -209,8 +522,9 @@ pub fn init(img: &Image) {
 			Some(off) => {
 				let _ = REFRESH.set(a);
 				let _ = REFRESHING_FLAG.set(off);
-				if let Some(inv) = invalidator_of_refresh(a) {
-					let _ = INVALIDATOR.set(inv);
+				if let Some((field, set_dirty, by_value)) = invalidator_of_refresh(a) {
+					SET_DIRTY_BY_VALUE.store(by_value, Ordering::Relaxed);
+					let _ = INVALIDATOR.set((field, set_dirty));
 				}
 				status(
 					"gpui.refresh",
@@ -239,9 +553,46 @@ pub fn init(img: &Image) {
 	for (ty, k) in TYPES {
 		kinds.push(*k);
 		let ki = kinds.len() - 1;
-		match hookable(&method(ty, "request_layout")) {
-			Ok(a) => plan.push((a, Phase::Layout, ki)),
-			Err(e) => missing.push(e),
+		// `T::request_layout`, and GPUI's `Drawable<T>::request_layout` where
+		// that has `T`'s inlined (2498's `Div`, `Stateful<Div>`): hooked with
+		// the element where `Drawable<T>::prepaint` finds it. A wrapper that
+		// still calls `T`'s isn't hooked (the element would be recorded twice).
+		let own = hookable(&method(ty, "request_layout"));
+		if let Ok(a) = own {
+			plan.push((a, Phase::Layout, ki));
+		}
+		let wrapper = hookable(&drawable_method(ty, "request_layout"));
+		let calls_own = |w: usize| own.as_ref().is_ok_and(|&o| calls(w, img.function_len(w).unwrap_or(0), o));
+		// a plain `Div` whose `request_layout` is inlined everywhere: hook the
+		// closure call every copy still makes (it carries the global id too)
+		if *ty == "gpui::elements::div::Div" && own.is_err() {
+			match div_layout_closure(
+				img,
+				trie,
+				wrapper.as_ref().ok().copied(),
+				resolve(&drawable_method(ty, "prepaint")).ok(),
+				resolve(&method(ty, "prepaint")).ok(),
+			) {
+				Ok((f, slot)) => plan.push((f, Phase::DivClosure(slot), ki)),
+				Err(e) => missing.push(e),
+			}
+		} else {
+			match (wrapper, resolve(&drawable_method(ty, "prepaint")), resolve(&method(ty, "prepaint"))) {
+				(Ok(w), _, _) if calls_own(w) => {}
+				// a view's element (its name is found by scanning the element, which
+				// works as well from the wrapper's start: no offset needed)
+				(Ok(w), _, Err(_)) if own.is_err() && *k == K::View => plan.push((w, Phase::DrawableLayout(0), ki)),
+				(Ok(w), Ok(dp), Ok(ep)) => match element_offset_in_drawable(dp, ep, img.function_len(dp).unwrap_or(0)) {
+					Some(off) => plan.push((w, Phase::DrawableLayout(off), ki)),
+					None if own.is_err() => missing.push(format!("Drawable<{ty}>::prepaint: element offset not recognised")),
+					None => {}
+				},
+				_ => {
+					if let Err(e) = own {
+						missing.push(e);
+					}
+				}
+			}
 		}
 		if let Ok(a) = hookable(&method(ty, "prepaint")) {
 			plan.push((a, Phase::Prepaint, ki));
@@ -269,6 +620,24 @@ pub fn init(img: &Image) {
 			});
 		}
 		Err(e) => status("css.style", false, format!("CSS can't go onto elements: {e}")),
+	}
+	// (a closure's monomorphisation: its mangled name ends in no identifier,
+	// so it's looked up by the ones it has)
+	let style_paint = SymbolTable::from_trie(
+		trie,
+		|m| mangled_has_ident(m, "Style") && mangled_has_ident(m, "Interactivity") && mangled_has_ident(m, "paint"),
+		|d| d == STYLE_PAINT_DIV,
+	)
+	.map_err(|e| e.to_string())
+	.and_then(|t| t.unique(STYLE_PAINT_DIV))
+	.map(|o| img.header + o)
+	.and_then(|a| match img.function_len(a) {
+		Some(l) if img.is_function_start(a) && l >= hook::PATCH_LEN => Ok(a),
+		_ => Err(format!("{STYLE_PAINT_DIV}: not a hookable function")),
+	});
+	match style_paint {
+		Ok(a) => plan.push((a, Phase::StylePaint, 0)),
+		Err(e) => status("css.style_paint", false, format!("backgrounds go in at prepaint only: {e}")),
 	}
 	// (where `Style` keeps `display` and `position`: what `display: none`
 	// takes out of layout goes `position: absolute`)
@@ -313,6 +682,11 @@ pub fn init(img: &Image) {
 			),
 		),
 	}
+	let color = resolve(TEXT_REFINEMENT_FMT).ok().and_then(|f| text_color_field(&read(f, 4 * 128)?, f));
+	if let Some(c) = color {
+		let _ = TEXT_COLOR.set(c);
+	}
+	super::generated::init(&resolve, color.is_some());
 	match resolve(REFINE).ok().and_then(|f| flex_fields(&read(f, 4 * 1024)?, f)) {
 		Some(fl) => super::paint::set_flex_fields(fl),
 		None => status(
@@ -360,7 +734,7 @@ pub fn init(img: &Image) {
 	let extra_note;
 	match SymbolTable::element_impls(trie) {
 		Ok(all) => {
-			let mut by_type: HashMap<String, usize> = HashMap::new();
+			let mut by_type: HashMap<String, usize> = HashMap::default();
 			let known: Vec<usize> = plan.iter().map(|p| p.0).chain([draw]).collect();
 			let mut small = 0;
 			for e in all {
@@ -410,6 +784,21 @@ pub fn init(img: &Image) {
 		}
 		Err(e) => extra_note = format!("; other element types not found: {e}"),
 	}
+	// (views whose element type has no name: typed views on stripped builds)
+	let view_helper = if std::env::var_os("BD_NO_VIEW_HELPER").is_some() {
+		None
+	} else {
+		match hookable(REQUEST_LAYOUT_VIEW) {
+			Ok(a) => {
+				kinds.push(K::View);
+				Some((a, kinds.len() - 1))
+			}
+			Err(e) => {
+				missing.push(e);
+				None
+			}
+		}
+	};
 	let _ = TYPE_NAMES.set(type_names);
 	let _ = KINDS.set(kinds);
 	let mut installed = 0;
@@ -423,19 +812,68 @@ pub fn init(img: &Image) {
 	for &(addr, phase, ki) in &plan {
 		match phase {
 			Phase::Layout => hook_one(addr, layout_pre, layout_post, ki, "request_layout"),
+			Phase::DrawableLayout(off) => hook_one(
+				addr,
+				drawable_layout_pre,
+				drawable_layout_post,
+				ki | off << 32,
+				"Drawable::request_layout",
+			),
+			Phase::DivClosure(slot) => hook_one(addr, div_closure_pre, div_closure_post, ki | slot << 32, "Div::request_layout closure"),
 			Phase::Prepaint => hook_one(addr, prepaint_pre, prepaint_post, ki, "prepaint"),
 			Phase::Paint => hook_one(addr, paint_pre, paint_post, ki, "paint"),
-			Phase::Style => hook_one(addr, style_pre, style_post, 0, COMPUTE_STYLE),
+			// (heard while BD draws generated boxes: their CSS goes in here)
+			Phase::Style => hook_one(addr, style_pre, style_post, hook::HEARD_WHILE_MUTED, COMPUTE_STYLE),
+			Phase::StylePaint => hook_one(addr, super::paint::style_paint_pre, noop_post, 0, STYLE_PAINT_DIV),
 		}
 	}
-	match (hookable(DIV_PAINT), hookable(GROUP_PUSH)) {
+	if let Some((a, ki)) = view_helper {
+		hook_one(a, view_helper_pre, view_helper_post, ki, REQUEST_LAYOUT_VIEW);
+	}
+	// `Div::paint`, or GPUI's `Drawable<Div>::paint` where that has it inlined
+	// (2498): hooked with the element where `Drawable<Div>::prepaint` finds it
+	let div_paint = |ty: &str, own_name: &str| -> Result<(usize, Option<usize>), String> {
+		let own = hookable(own_name);
+		let wrapper = hookable(&drawable_method(ty, "paint"));
+		if let (Ok(w), Ok(o)) = (&wrapper, &own)
+			&& calls(*w, img.function_len(*w).unwrap_or(0), *o)
+		{
+			return Ok((*o, None));
+		}
+		let off = (|| {
+			let (dp, ep) = (resolve(&drawable_method(ty, "prepaint")).ok()?, resolve(&method(ty, "prepaint")).ok()?);
+			element_offset_in_drawable(dp, ep, img.function_len(dp).unwrap_or(0))
+		})();
+		match (wrapper, off) {
+			(Ok(w), Some(off)) => Ok((w, Some(off))),
+			(w, _) => own.map(|o| (o, None)).map_err(|e| {
+				format!(
+					"{e}; Drawable<{ty}>::paint: {}",
+					w.err().unwrap_or_else(|| "element offset not recognised".into())
+				)
+			}),
+		}
+	};
+	match (div_paint("gpui::elements::div::Div", DIV_PAINT), hookable(GROUP_PUSH)) {
 		(Ok(p), Ok(g)) => {
-			hook_one(p, paint_pre, paint_post, 0, DIV_PAINT);
-			hook_one(g, group_pre, noop_post, 0, GROUP_PUSH);
-			match hookable(STATEFUL_PAINT) {
-				Ok(sp) => hook_one(sp, paint_pre, paint_post, 0, STATEFUL_PAINT),
-				Err(e) => missing.push(e),
+			let mut hooked = vec![];
+			for (what, (a, off)) in [(DIV_PAINT, p)].into_iter().chain(
+				div_paint("gpui::elements::div::Stateful<gpui::elements::div::Div>", STATEFUL_PAINT)
+					.map(|sp| (STATEFUL_PAINT, sp))
+					.map_err(|e| missing.push(e))
+					.ok(),
+			) {
+				// (one function under two names: hooked once)
+				if hooked.contains(&a) {
+					continue;
+				}
+				hooked.push(a);
+				match off {
+					None => hook_one(a, paint_pre, paint_post, 0, what),
+					Some(off) => hook_one(a, drawable_paint_pre, drawable_paint_post, off << 32, "Drawable::paint"),
+				}
 			}
+			hook_one(g, group_pre, noop_post, 0, GROUP_PUSH);
 		}
 		(a, b) => missing.extend([a.err(), b.err()].into_iter().flatten()),
 	}
@@ -649,6 +1087,16 @@ pub fn init(img: &Image) {
 			Err(e) => failed.push(format!("{:#x}: {e}", sp.target - img.header)),
 		}
 	}
+	// (a probe: it takes arguments on the stack, which `around` can't pass)
+	if view_helper.is_some() {
+		match hookable(PREPAINT_VIEW) {
+			Ok(p) => match unsafe { hook::probe(p, view_prepaint_probe, 0) } {
+				Ok(()) => installed += 1,
+				Err(e) => failed.push(format!("{PREPAINT_VIEW}: {e}")),
+			},
+			Err(e) => missing.push(e),
+		}
+	}
 	let ok = failed.len() <= extra.len() / 10;
 	let mut detail = format!(
 		"{installed} hooks{extra_note}; tracking {}",
@@ -722,9 +1170,15 @@ fn hook_renders(img: &Image, trie: &[u8]) {
 #[derive(Clone, Copy)]
 enum Phase {
 	Layout,
+	/// `Drawable<T>::request_layout` standing in for `T`'s (element at this offset)
+	DrawableLayout(usize),
+	/// `Window::with_image_cache::<Div::request_layout::{closure}>` standing in
+	/// for `Div::request_layout` (the closure's slot holding the `Div`)
+	DivClosure(usize),
 	Prepaint,
 	Paint,
 	Style,
+	StylePaint,
 }
 
 // ------------------------------------------------------------------ frame state
@@ -755,7 +1209,7 @@ struct Building {
 	origin: Vec<&'static str>,
 	/// layout nodes created this frame (`TaffyLayoutEngine`), in order
 	nodes: Vec<LayoutNode>,
-	known_nodes: std::collections::HashSet<u64>,
+	known_nodes: HashSet<u64>,
 	/// per record: the layout node it created
 	el_node: Vec<Option<u64>>,
 	/// per record: how many layout nodes existed when it started
@@ -773,7 +1227,7 @@ struct Building {
 	/// measured leaves count 1)
 	node_size: HashMap<u64, u32>,
 	/// layout nodes holding something laid out in an earlier frame
-	unsure_nodes: std::collections::HashSet<u64>,
+	unsure_nodes: HashSet<u64>,
 	/// (taffy_pre → taffy_post) what the node being created holds, its
 	/// signature, its subtree's size
 	desc_stack: Vec<(Vec<u64>, u64, u32, bool)>,
@@ -785,6 +1239,12 @@ struct Building {
 	taffy_cands: Vec<(usize, Vec<Option<Vec<u64>>>)>,
 	/// GPUI's refreshing flag was set when this frame began: it lays out everything
 	full_refresh: bool,
+	/// `paint` entries pushed for views whose own prepaint isn't hooked
+	/// (`prepaint_view`): popped when what's above them ends
+	view_marks: Vec<usize>,
+	/// a div's `Interactivity` (whose style is computed) → its record (slot,
+	/// index), from layout
+	inter_slot: HashMap<usize, (usize, u32)>,
 	/// text `Drawable`s being laid out: (drawable, records before it)
 	drawable_stack: Vec<(usize, usize)>,
 	/// text `Drawable` → the record of the element inside it
@@ -792,6 +1252,10 @@ struct Building {
 	/// `StyledText` bounds computed by `Window::layout_bounds`, to compare
 	/// with what its prepaint receives
 	checking: Vec<(u32, [f32; 4])>,
+	/// per record: where it is ([`place_key`])
+	places: Vec<u64>,
+	/// per parent record (`u32::MAX`: none): how many children it has so far
+	kid_ord: HashMap<u32, u32>,
 	/// the tree was built from this frame's records when painting began
 	/// (CSS is worked out before anything paints); only `.group()` names
 	/// are left for the end of the frame
@@ -802,6 +1266,8 @@ impl Building {
 	/// What the tree is built from, moved out (painting goes on with `self`).
 	fn take_for_publish(&mut self) -> Building {
 		use std::mem::take;
+		// (record indices: the records move out)
+		self.inter_slot.clear();
 		Building {
 			window: self.window,
 			els: take(&mut self.els),
@@ -827,12 +1293,41 @@ impl Building {
 			text_saved: vec![],
 			taffy_cands: take(&mut self.taffy_cands),
 			full_refresh: self.full_refresh,
+			view_marks: vec![],
+			inter_slot: HashMap::default(),
 			drawable_stack: take(&mut self.drawable_stack),
 			drawable_rec: take(&mut self.drawable_rec),
 			checking: take(&mut self.checking),
+			places: take(&mut self.places),
+			kid_ord: take(&mut self.kid_ord),
 			published: true,
 		}
 	}
+}
+
+/// Where an element is: its parent's place, which child of it it is, its
+/// kind and own id. Stays when what's inside it changes (a row's button
+/// shown on hover), which its layout signature doesn't.
+fn place_key(parent: u64, ord: u32, kind: &RecordKind, id_path: &[IdPart]) -> u64 {
+	use std::hash::{Hash, Hasher};
+	let mut h = rustc_hash::FxHasher::default();
+	parent.hash(&mut h);
+	ord.hash(&mut h);
+	std::mem::discriminant(kind).hash(&mut h);
+	if let RecordKind::Element(k) = kind {
+		std::mem::discriminant(k).hash(&mut h);
+	}
+	id_path.last().and_then(IdPart::name).hash(&mut h);
+	h.finish()
+}
+
+/// Layout signature → the place ([`place_key`]) of the element whose node
+/// it was, last laid out
+static SIG_PLACES: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::default()));
+
+/// The place of the element whose layout node had signature `sig`.
+pub fn place_of_sig(sig: u64) -> Option<u64> {
+	SIG_PLACES.try_lock().ok()?.get(&sig).copied()
 }
 
 /// A layout node's signature: the id'd elements in it (id paths hashed,
@@ -844,7 +1339,7 @@ pub fn layout_sig(desc: &[u64], children: usize, size: u32) -> u64 {
 		return 0;
 	}
 	use std::hash::{Hash, Hasher};
-	let mut h = std::collections::hash_map::DefaultHasher::new();
+	let mut h = rustc_hash::FxHasher::default();
 	desc.hash(&mut h);
 	children.hash(&mut h);
 	size.hash(&mut h);
@@ -853,7 +1348,7 @@ pub fn layout_sig(desc: &[u64], children: usize, size: u32) -> u64 {
 
 pub fn hash_str(s: &str) -> u64 {
 	use std::hash::{Hash, Hasher};
-	let mut h = std::collections::hash_map::DefaultHasher::new();
+	let mut h = rustc_hash::FxHasher::default();
 	s.hash(&mut h);
 	// (the top bit marks texts: never an id's)
 	h.finish() & !TEXT_MARK
@@ -867,7 +1362,7 @@ pub fn hash_str(s: &str) -> u64 {
 fn style_flag_offsets(code: &[u8], base: usize, target: usize) -> Vec<((usize, u32), u32)> {
 	use betterdiscord::arm64 as a;
 	let n = code.len() / 4;
-	let mut seen: HashMap<(usize, u32), u32> = HashMap::new();
+	let mut seen: HashMap<(usize, u32), u32> = HashMap::default();
 	for i in 0..n {
 		let pc = base + i * 4;
 		let insn = a::read(code, i * 4);
@@ -1017,6 +1512,9 @@ thread_local! {
 }
 
 fn draw_pre(regs: &mut hook::Regs, _: usize) {
+	hook::safe_read_new_frame();
+	// (`Window::draw(&mut self, cx: &mut App)`)
+	super::generated::frame_start(regs.x[0] as usize, regs.x[1] as usize);
 	DRAW_T0.with(|t| t.set(Some(std::time::Instant::now())));
 	if !ACTIVE.load(Ordering::Relaxed) {
 		return;
@@ -1025,7 +1523,7 @@ fn draw_pre(regs: &mut hook::Regs, _: usize) {
 	let view = super::gpui::drawing_view();
 	if view != 0 {
 		if let Ok(mut m) = VIEW_OF.lock() {
-			m.get_or_insert_with(HashMap::new).insert(window, view);
+			m.get_or_insert_default().insert(window, view);
 		}
 	}
 	// a full frame was asked for: refresh this window before GPUI draws it
@@ -1071,7 +1569,7 @@ fn draw_pre(regs: &mut hook::Regs, _: usize) {
 				groups_dropped: 0,
 				layout: vec![],
 				paint: vec![],
-				by_this: HashMap::with_capacity(1024),
+				by_this: HashMap::with_capacity_and_hasher(1024, Default::default()),
 				pending: vec![],
 				origin: vec![],
 				nodes: Vec::with_capacity(1024),
@@ -1079,18 +1577,22 @@ fn draw_pre(regs: &mut hook::Regs, _: usize) {
 				el_node: Vec::with_capacity(1024),
 				nodes_at_start: vec![],
 				taffy_args: vec![],
-				node_rec: HashMap::new(),
-				node_desc: HashMap::new(),
-				node_sig: HashMap::new(),
-				node_size: HashMap::new(),
+				node_rec: HashMap::default(),
+				node_desc: HashMap::default(),
+				node_sig: HashMap::default(),
+				node_size: HashMap::default(),
 				unsure_nodes: Default::default(),
 				desc_stack: vec![],
 				text_saved: vec![],
 				taffy_cands: vec![],
 				full_refresh,
+				view_marks: vec![],
+				inter_slot: HashMap::default(),
 				drawable_stack: vec![],
-				drawable_rec: HashMap::new(),
+				drawable_rec: HashMap::default(),
 				checking: vec![],
+				places: Vec::with_capacity(1024),
+				kid_ord: HashMap::default(),
 				published: false,
 			});
 		}
@@ -1140,13 +1642,232 @@ fn publish_groups(b: Building) {
 	}
 }
 
+/// `Drawable<T>::request_layout(&mut self, window, cx)`: the element is
+/// `self + offset` (user data: kind index | offset << 32); no global id (the
+/// types hooked this way, plain `Div`s, have none).
+fn drawable_layout_pre(regs: &mut hook::Regs, user: usize) {
+	layout_start(regs.x[0] as usize + (user >> 32), 0, user & 0xffff_ffff);
+}
+
+fn drawable_layout_post(this: usize, user: usize) {
+	layout_post(this + (user >> 32), 0);
+}
+
+thread_local! {
+	/// the element each running `Div` layout closure started (None: one it
+	/// left to a wrapper's own hook)
+	static DIV_CLOSURES: RefCell<Vec<Option<usize>>> = const { RefCell::new(Vec::new()) };
+	/// (global id, layout depth) of the latest element an element hook started
+	static LAST_STARTED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn read_word(a: usize) -> Option<usize> {
+	let mut b = [0u8; 8];
+	hook::safe_read(a, &mut b).then(|| usize::from_le_bytes(b))
+}
+
+/// `with_image_cache(window, cache, &closure)`: the closure captures
+/// (`self`, `&mut self.interactivity`, `&global_id`, …); `self` sits at the
+/// learned slot, `&global_id` two after it.
+fn div_closure_pre(regs: &mut hook::Regs, user: usize) {
+	let (ki, slot) = (user & 0xffff_ffff, user >> 32);
+	let env = regs.x[2] as usize;
+	let this = read_word(env + slot * 8).unwrap_or(0);
+	let gid = read_word(env + (slot + 2) * 8).and_then(read_word).unwrap_or(0);
+	let depth = with_build(|b| b.layout.len()).unwrap_or(0);
+	// a wrapper (`Stateful<Div>`, …) whose own hook already started this element
+	let dup = gid != 0 && LAST_STARTED.get() == (gid, depth);
+	let started = (this != 0 && !dup).then(|| {
+		layout_start(this, gid, ki);
+		this
+	});
+	DIV_CLOSURES.with(|c| c.borrow_mut().push(started));
+}
+
+fn div_closure_post(_: usize, _: usize) {
+	if let Some(Some(this)) = DIV_CLOSURES.with(|c| c.borrow_mut().pop()) {
+		layout_post(this, 0);
+	}
+}
+
+thread_local! {
+	/// per running `request_layout_view`: the record slot it started (None:
+	/// the view's own element hook had started it)
+	static VIEW_HELPERS: RefCell<Vec<Option<usize>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// where the view passed to `request_layout_view` keeps its signature
+/// (learned: usize::MAX until then)
+static HELPER_SIG_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+static HELPER_SIG_SEEN: Mutex<std::collections::BTreeMap<usize, u32>> = Mutex::new(std::collections::BTreeMap::new());
+const HELPER_SCAN: usize = 0x500;
+
+/// The name and entity of the view at `view` (`request_layout_view`'s x2):
+/// its `[type name][len]` pair (in an `AnyView` the end of its `[fn][name]
+/// [len]` signature, in a typed view element the name alone) at a learned
+/// offset, then the entity id after it when that has an id's shape, else
+/// the one in the arguments (`regs`: x0, x1; the id is `x1 << 32 | x0`).
+fn helper_view(view: usize, regs: (u64, u64)) -> (Option<&'static str>, Option<u64>) {
+	let learned = HELPER_SIG_OFF.load(Ordering::Relaxed);
+	let (off, name) = if learned != usize::MAX {
+		let (Some(p), Some(l)) = (read_word(view + learned), read_word(view + learned + 8)) else {
+			return (None, None);
+		};
+		match super::viewtrack::type_name_pair(p, l) {
+			Some(n) => (learned, n),
+			None => return (None, None),
+		}
+	} else {
+		let mut buf = vec![0u8; HELPER_SCAN];
+		if !hook::safe_read(view, &mut buf) {
+			return (None, None);
+		}
+		let Some(&(o, n)) = super::viewtrack::type_names_in(&buf).first() else {
+			return (None, None);
+		};
+		if let Ok(mut h) = HELPER_SIG_SEEN.try_lock() {
+			*h.entry(o).or_insert(0) += 1;
+			let total: u32 = h.values().sum();
+			if let Some((&best, &c)) = h.iter().max_by_key(|x| *x.1)
+				&& total >= 20
+				&& c * 10 >= total * 9
+			{
+				HELPER_SIG_OFF.store(best, Ordering::Relaxed);
+				status(
+					"gpui.view_helper",
+					true,
+					format!("request_layout_view: view names at +{best:#x} ({c} of {total} samples)"),
+				);
+			}
+		}
+		(o, n)
+	};
+	let shaped = |v: u64| {
+		let (idx, ver) = (v as u32, (v >> 32) as u32);
+		(idx > 0 && idx < 1 << 24 && ver > 0 && ver < 1 << 24).then_some(v)
+	};
+	let entity = read_word(view + off + 16)
+		.and_then(|v| shaped(v as u64))
+		.or_else(|| shaped(regs.1 << 32 | regs.0));
+	(Some(name), entity)
+}
+
+/// view entity → its type, from the frames that passed the view
+static ENTITY_NAMES: Mutex<std::collections::BTreeMap<u64, &'static str>> = Mutex::new(std::collections::BTreeMap::new());
+
+fn view_helper_pre(regs: &mut hook::Regs, ki: usize) {
+	let view = regs.x[2] as usize;
+	let started = ACTIVE
+		.load(Ordering::Relaxed)
+		.then(|| {
+			let shaped = |v: u64| {
+				let (idx, ver) = (v as u32, (v >> 32) as u32);
+				(idx > 0 && idx < 1 << 24 && ver > 0 && ver < 1 << 24).then_some(v)
+			};
+			// (a cached view passes no view: its entity and the name it had)
+			let (name, entity) = if view != 0 {
+				helper_view(view, (regs.x[0], regs.x[1]))
+			} else {
+				let e = shaped(regs.x[1] << 32 | regs.x[0]);
+				(e.and_then(|e| ENTITY_NAMES.lock().ok()?.get(&e).copied()), e)
+			};
+			if let (Some(n), Some(e), true) = (name, entity, view != 0)
+				&& let Ok(mut m) = ENTITY_NAMES.try_lock()
+			{
+				if m.len() > 50_000 {
+					m.clear();
+				}
+				m.insert(e, n);
+			}
+			// the view's own element hook (typed `ViewElement<T>`, the AnyView
+			// wrapper) has just started it: only a missing name is filled in
+			let own = with_build(|b| {
+				let Some(&top) = b.layout.last() else { return Some(false) };
+				let last = top as usize + 1 == b.els.len();
+				let r = &mut b.els[top as usize];
+				let RecordKind::View(v) = &mut r.kind else { return Some(false) };
+				let same = last && (r.entity.is_none() || entity.is_none() || r.entity == entity);
+				if same {
+					if v.is_none() {
+						*v = name.map(str::to_owned);
+					}
+					if r.entity.is_none() {
+						r.entity = entity;
+					}
+				}
+				Some(same)
+			})
+			.flatten()
+			.unwrap_or(true);
+			// (no view pointer: a slot no element can have, unique per entity)
+			let slot = if view != 0 { view } else { (1 << 63) | entity.unwrap_or(0) as usize };
+			(!own && (view != 0 || entity.is_some())).then(|| {
+				layout_start_with(slot, 0, ki, Some((name, entity)));
+				slot
+			})
+		})
+		.flatten();
+	VIEW_HELPERS.with(|c| c.borrow_mut().push(started));
+}
+
+/// `prepaint_view(entity…)`: a cached view renders and lays out its element
+/// here, after its own layout. Its record (by entity) becomes what is being
+/// prepainted, so that element hangs off it, not off the view's parent.
+fn view_prepaint_probe(regs: &mut hook::Regs, _: usize) {
+	if !ACTIVE.load(Ordering::Relaxed) {
+		return;
+	}
+	let e = regs.x[1] << 32 | regs.x[0];
+	with_build(|b| {
+		pop_view_marks(b);
+		let Some(i) = b.els.iter().rposition(|r| r.entity == Some(e) && matches!(r.kind, RecordKind::View(_))) else {
+			return;
+		};
+		// (its own prepaint hook has pushed it already)
+		if matches!(b.paint.last(), Some((Painting::Rec(t), _)) if *t as usize == i) {
+			return;
+		}
+		push_painting(b, Painting::Rec(i as u32));
+		b.view_marks.push(b.paint.len() - 1);
+	});
+}
+
+/// Drop the `prepaint_view` entries on top of the paint stack (their view's
+/// prepaint is over once anything else around it ends or starts again).
+fn pop_view_marks(b: &mut Building) {
+	while let Some(&m) = b.view_marks.last() {
+		if m + 1 == b.paint.len() {
+			b.paint.pop();
+			b.view_marks.pop();
+		} else if m >= b.paint.len() {
+			b.view_marks.pop();
+		} else {
+			break;
+		}
+	}
+}
+
+fn view_helper_post(_: usize, _: usize) {
+	if let Some(Some(this)) = VIEW_HELPERS.with(|c| c.borrow_mut().pop()) {
+		layout_post(this, 0);
+	}
+}
+
 fn layout_pre(regs: &mut hook::Regs, ki: usize) {
 	layout_start(regs.x[0] as usize, regs.x[1] as usize, ki);
 }
 
 fn layout_start(this: usize, gid: usize, ki: usize) {
+	layout_start_with(this, gid, ki, None);
+}
+
+/// (`view`: a view's name and entity, read by the caller)
+fn layout_start_with(this: usize, gid: usize, ki: usize, view: Option<(Option<&'static str>, Option<u64>)>) {
 	if !ACTIVE.load(Ordering::Relaxed) {
 		return;
+	}
+	if gid != 0 {
+		LAST_STARTED.set((gid, with_build(|b| b.layout.len() + 1).unwrap_or(0)));
 	}
 	let Some(&kind) = KINDS.get().and_then(|k| k.get(ki)) else { return };
 	let any_view = kind == K::View;
@@ -1166,6 +1887,7 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 		});
 		let id_path = if gid != 0 { read_global_id(gid) } else { vec![] };
 		let kind = match kind {
+			K::View if view.is_some() => RecordKind::View(view.and_then(|v| v.0).map(str::to_owned)),
 			K::View => {
 				// (only from an AnyView that reads whole, its entity too: a
 				// cached view's element can sit where this frame has put
@@ -1226,9 +1948,18 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 			}
 		});
 		let i = b.els.len() as u32;
+		let place = {
+			let n = b.kid_ord.entry(parent.unwrap_or(u32::MAX)).or_insert(0);
+			*n += 1;
+			let up = parent.and_then(|p| b.places.get(p as usize).copied()).unwrap_or(0);
+			place_key(up, *n, &kind, &id_path)
+		};
+		b.places.push(place);
 		// (a view's entity: `AnyView`s carry it after their name, typed view
 		// elements at a fixed place)
-		let entity = if any_view {
+		let entity = if let Some((_, e)) = view {
+			e
+		} else if any_view {
 			super::viewtrack::view_entity_in(this)
 		} else if matches!(kind, RecordKind::View(_)) {
 			typed_view_entity(this)
@@ -1270,7 +2001,8 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 		// (CSS fonts: text is shaped from the window's text style now, at
 		// its layout; the shaped lines are what it paints)
 		if let Some(t) = b.els[i as usize].text.as_deref() {
-			let anchor = text_anchor(b);
+			let anchors = text_anchors(b);
+			let anchor = anchors.first().copied().unwrap_or(0);
 			let key = text_key(t, anchor);
 			if let Ok(mut m) = TEXT_KEYS.try_lock() {
 				if m.len() > 20_000 {
@@ -1278,7 +2010,22 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 				}
 				m.insert(this, key);
 			}
-			if let Some(f) = super::paint::text_font(b.window, key)
+			if anchor != 0
+				&& let Ok(mut m) = TEXT_ANCHORS.try_lock()
+			{
+				if m.len() > 20_000 {
+					m.clear();
+				}
+				m.insert(key, anchor);
+			}
+			let font = super::paint::text_font(b.window, key, &anchors);
+			if let Ok(mut m) = LAID_OUT_FONTS.try_lock() {
+				if m.len() > 20_000 {
+					m.clear();
+				}
+				m.insert(key, font);
+			}
+			if let Some(f) = font
 				&& let Some(saved) = set_text_font(b.window, f)
 			{
 				b.text_saved.push((i, saved));
@@ -1287,44 +2034,68 @@ fn layout_start(this: usize, gid: usize, ki: usize) {
 	});
 }
 
-/// The nearest element around the text being laid out that is the same
-/// across frames: a GPUI id path (named parts) or a view's entity; 0 if
-/// none. (Texts are often laid out alone under their view, e.g. a status
-/// line, so the view's entity is what tells the same words in two places
-/// apart.)
-fn text_anchor(b: &Building) -> u64 {
-	b.layout
-		.iter()
-		.rev()
-		.skip(1)
-		.find_map(|&r| {
-			let rec = b.els.get(r as usize)?;
-			let parts: Vec<&str> = rec.id_path.iter().filter_map(IdPart::name).collect();
-			if !parts.is_empty() {
-				return Some(hash_str(&parts.join("/")));
-			}
-			rec.entity.map(|e| hash_str(&format!("entity:{e}")))
-		})
-		.unwrap_or(0)
+/// The elements around the text being laid out that are the same across
+/// frames, nearest first: a GPUI id path (named parts) or a view's entity.
+/// The nearest tells the same words in two places apart (texts are often
+/// laid out alone under their view, e.g. a status line); the rest are
+/// where a new text's font is looked for when that one is new too.
+fn text_anchors(b: &Building) -> Vec<u64> {
+	let mut out: Vec<u64> = vec![];
+	for &r in b.layout.iter().rev().skip(1) {
+		let Some(rec) = b.els.get(r as usize) else { continue };
+		let a = anchor_of(&rec.id_path, rec.entity);
+		if a != 0 && out.last() != Some(&a) {
+			out.push(a);
+		}
+	}
+	out
 }
 
-/// A text told apart by what it says and where (see `text_anchor`).
+/// The anchor an element with this id path and view entity is (0: none):
+/// its named id parts, else its view's entity.
+pub fn anchor_of(id_path: &[IdPart], entity: Option<u64>) -> u64 {
+	let parts: Vec<&str> = id_path.iter().filter_map(IdPart::name).collect();
+	if !parts.is_empty() {
+		return hash_str(&parts.join("/"));
+	}
+	entity.map(|e| hash_str(&format!("entity:{e}"))).unwrap_or(0)
+}
+
+/// A text told apart by what it says and where (see `text_anchor`). Digits
+/// all count as one: a clock or a counter ticking stays the same text (with
+/// the font found for it), not a new one each time.
 pub fn text_key(text: &str, anchor: u64) -> u64 {
-	hash_str(text) ^ anchor.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+	use std::hash::Hasher;
+	let mut h = rustc_hash::FxHasher::default();
+	for b in text.bytes() {
+		h.write_u8(if b.is_ascii_digit() { b'0' } else { b });
+	}
+	(h.finish() & !TEXT_MARK) ^ anchor.wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
 /// Text elements (their address this frame) → their key (`text_key`)
-static TEXT_KEYS: std::sync::LazyLock<Mutex<HashMap<usize, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static TEXT_KEYS: std::sync::LazyLock<Mutex<HashMap<usize, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::default()));
+/// Text keys → the anchor they were laid out under (`text_anchor`; not 0)
+static TEXT_ANCHORS: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::default()));
 
-/// The key of the text element laid out at `slot` (this frame's address).
-pub fn text_key_of(slot: usize) -> Option<u64> {
-	TEXT_KEYS.try_lock().ok()?.get(&slot).copied()
+/// Text key → the CSS font it was last laid out in (None: Phoenix's own)
+static LAID_OUT_FONTS: std::sync::LazyLock<Mutex<HashMap<u64, Option<super::paint::FontSet>>>> =
+	std::sync::LazyLock::new(|| Mutex::new(HashMap::default()));
+
+/// The CSS font the text with this key was last laid out in.
+pub fn laid_out_font(key: u64) -> Option<super::paint::FontSet> {
+	LAID_OUT_FONTS.try_lock().ok()?.get(&key).copied().flatten()
+}
+
+/// The anchor the text with this key was laid out under, if it had one.
+pub fn text_anchor_of(key: u64) -> Option<u64> {
+	TEXT_ANCHORS.try_lock().ok()?.get(&key).copied()
 }
 
 /// the layout signature whose `Style` the inspector wants (0: none)
 static WANT_STYLE: AtomicU64 = AtomicU64::new(0);
 /// layout signature → Phoenix's own style there (`paint::describe_style`)
-static NATIVE_STYLES: std::sync::LazyLock<Mutex<HashMap<u64, Vec<(String, String)>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static NATIVE_STYLES: std::sync::LazyLock<Mutex<HashMap<u64, Vec<(String, String)>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::default()));
 
 /// `gpui.style {key}`: Phoenix's own style of the element with this key, as
 /// last laid out (asks for it: the next frame that lays it out records it).
@@ -1427,11 +2198,76 @@ pub fn text_fields(code: &[u8], pc: usize) -> Option<TextFields> {
 	})
 }
 
+/// Where a `TextStyleRefinement` keeps `color` (`Option<Hsla>`: a u32 tag,
+/// Some 1, then h, s, l, a), off its `Debug` impl: the field's address
+/// taken with `ldr wT, [xN, #o]!`, `cbz wT`, then its name passed as `x1`
+/// (`adrp`/`add`) with `mov w2, #5`, and the name is "color".
+pub fn text_color_field(code: &[u8], pc: usize) -> Option<usize> {
+	use betterdiscord::arm64::{decode_add_imm, decode_adrp};
+	let w: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+	(0..w.len().saturating_sub(8)).find_map(|i| {
+		let x = w[i];
+		// ldr wT, [xN, #imm9]! (pre-indexed)
+		if x & 0xffe0_0c00 != 0xb840_0c00 {
+			return None;
+		}
+		let rt = x & 31;
+		(w[i + 1] & 0xff00_001f == 0x3400_0000 | rt).then_some(())?;
+		let imm = ((x >> 12) & 0x1ff) as i32;
+		let imm = if imm & 0x100 != 0 { imm - 0x200 } else { imm };
+		// the name: adrp x1 / add x1, x1 / mov w2, #5 among the next few
+		let mut page = None;
+		let mut name = None;
+		let mut five = false;
+		for (k, &y) in w[i + 2..i + 8].iter().enumerate() {
+			let at = pc + (i + 2 + k) * 4;
+			if let Some((1, p)) = decode_adrp(y, at) {
+				page = Some(p);
+			} else if let (Some((1, 1, off)), Some(p)) = (decode_add_imm(y), page) {
+				name = Some(p + off);
+			} else if y == 0x5280_00a2 {
+				five = true;
+			}
+		}
+		let mut b = [0u8; 5];
+		(five && imm > 0 && hook::safe_read(name?, &mut b) && &b == b"color").then_some(imm as usize)
+	})
+}
+
+static TEXT_COLOR: OnceLock<usize> = OnceLock::new();
+
+/// A `SharedString` borrowing a `&'static str`: (its tag, where the pointer
+/// and length go).
+pub fn static_str_abi() -> Option<(u8, usize)> {
+	let a = ABI.get()?;
+	(a.s.ptr_off + 16 <= a.s.size && a.s.size <= 64).then_some((a.s.static_tag, a.s.ptr_off))
+}
+
+/// Text colour goes into text styles (`TextStyleRefinement`'s `color`
+/// found): Phoenix draws text in its CSS colour, glyphs aren't recoloured.
+pub fn text_color_at_layout() -> bool {
+	TEXT_COLOR.get().is_some() && TEXT_STACK.get().is_some()
+}
+
+/// Run `f` with the font and colour given on top of the window's text
+/// style (what text laid out in `f` takes), put back after.
+pub fn with_text_look(window: usize, font: Option<super::paint::FontSet>, color: Option<[f32; 4]>, f: impl FnOnce()) {
+	let look = super::paint::FontSet {
+		color: color.or(font.and_then(|f| f.color)),
+		..font.unwrap_or_default()
+	};
+	let saved = set_text_font(window, look).unwrap_or_default();
+	f();
+	for (a, b) in saved.into_iter().rev() {
+		unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), a as *mut u8, 8) };
+	}
+}
+
 static TEXT_STACK: OnceLock<TextStack> = OnceLock::new();
 static TEXT_FIELDS: OnceLock<TextFields> = OnceLock::new();
 
-/// Put the CSS font of a text about to be laid out into the top of the
-/// window's text style stack; the bytes replaced, to put back after.
+/// Put the CSS font and colour of a text about to be laid out into the top
+/// of the window's text style stack; the bytes replaced, to put back after.
 fn set_text_font(window: usize, f: super::paint::FontSet) -> Option<Vec<(usize, [u8; 8])>> {
 	let (st, tf) = (TEXT_STACK.get()?, TEXT_FIELDS.get()?);
 	let word = |a: usize| {
@@ -1476,6 +2312,23 @@ fn set_text_font(window: usize, f: super::paint::FontSet) -> Option<Vec<(usize, 
 			v[0] = len;
 			v[1..1 + len as usize].copy_from_slice(&name[..len as usize]);
 			unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (top + off) as *mut u8, 24) };
+		}
+	}
+	// the colour (`Option<Hsla>`: tag 1, then h, s, l, a; 24 bytes saved
+	// and put back whole)
+	if let (Some(c), Some(&off)) = (f.color, TEXT_COLOR.get()) {
+		let mut cur = [0u8; 24];
+		// (tag 0 or 1: what an `Option` there holds)
+		if hook::safe_read(top + off, &mut cur) && u32::from_le_bytes(cur[0..4].try_into().unwrap()) <= 1 {
+			for k in 0..3 {
+				saved.push((top + off + k * 8, cur[k * 8..k * 8 + 8].try_into().unwrap()));
+			}
+			let mut v = [0u8; 20];
+			v[0..4].copy_from_slice(&1u32.to_le_bytes());
+			for k in 0..4 {
+				v[4 + k * 4..8 + k * 4].copy_from_slice(&c[k].to_le_bytes());
+			}
+			unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (top + off) as *mut u8, 20) };
 		}
 	}
 	(!saved.is_empty()).then_some(saved)
@@ -1627,8 +2480,28 @@ fn taffy_pre(regs: &mut hook::Regs, _: usize) {
 					m.insert(sig, d);
 				}
 			}
+			let place = b.layout.last().and_then(|&r| b.places.get(r as usize).copied());
+			if sig != 0
+				&& let Some(p) = place
+				&& let Ok(mut m) = SIG_PLACES.try_lock()
+			{
+				if m.len() > 50_000 {
+					m.clear();
+				}
+				m.insert(sig, p);
+			}
+			// (a signature not seen before: the box of the element in its
+			// place, if it had one)
+			// (or by its own id, when the element laying it out has one: what's
+			// in it changing doesn't change that)
+			let own_id = b.layout.last().and_then(|&r| b.els.get(r as usize)).and_then(|rec| {
+				let parts: Vec<&str> = rec.id_path.iter().filter_map(IdPart::name).collect();
+				(!parts.is_empty() && rec.id_path.last().and_then(IdPart::name).is_some()).then(|| hash_str(&parts.join("/")))
+			});
 			if sig != 0
 				&& let Some(lb) = super::paint::layout_box(b.window, sig)
+					.or_else(|| super::paint::layout_box(b.window, super::paint::own_key(own_id?)))
+					.or_else(|| super::paint::layout_box_at(b.window, sig, place?))
 			{
 				super::paint::write_lengths(regs.x[1] as usize, &lb);
 			}
@@ -1901,6 +2774,7 @@ fn prepaint_pre(regs: &mut hook::Regs, _: usize) {
 
 fn prepaint_post(this: usize, _: usize) {
 	with_build(|b| {
+		pop_view_marks(b);
 		if b.paint.last().is_some_and(|&(p, _)| b.painting_slot(p) == this) {
 			b.paint.pop();
 			b.pending.retain(|&(_, _, c)| c != this | 1 << 63);
@@ -1908,8 +2782,24 @@ fn prepaint_post(this: usize, _: usize) {
 	});
 }
 
+/// `Drawable<T>::paint(&mut self, window, cx)`: the element is `self +
+/// offset` (user data: kind index | offset << 32); no bounds in the arguments.
+fn drawable_paint_pre(regs: &mut hook::Regs, user: usize) {
+	paint_start(regs.x[0] as usize + (user >> 32), None, user & 0xffff_ffff);
+}
+
+fn drawable_paint_post(this: usize, user: usize) {
+	paint_post(this + (user >> 32), user & 0xffff_ffff);
+}
+
 fn paint_pre(regs: &mut hook::Regs, ki: usize) {
-	let this = regs.x[0] as usize;
+	// (paint gets its bounds where prepaint does)
+	let src = BOUNDS_SRC.load(Ordering::Relaxed);
+	let bounds = (src != SRC_UNDECIDED).then(|| candidate(regs, src).filter(|q| plausible(*q))).flatten();
+	paint_start(regs.x[0] as usize, bounds, ki);
+}
+
+fn paint_start(this: usize, bounds: Option<[f32; 4]>, ki: usize) {
 	// the main paint pass: the first element laid out this frame to paint
 	// (things painted before it, image layers, are outside the tree)
 	match with_build(|b| (b.published, b.by_this.contains_key(&this))) {
@@ -1920,9 +2810,6 @@ fn paint_pre(regs: &mut hook::Regs, ki: usize) {
 		Some((true, true)) => publish_late(),
 		_ => {}
 	}
-	// (paint gets its bounds where prepaint does)
-	let src = BOUNDS_SRC.load(Ordering::Relaxed);
-	let bounds = (src != SRC_UNDECIDED).then(|| candidate(regs, src).filter(|q| plausible(*q))).flatten();
 	// (a view's element wraps what its `render` returned, which has its
 	// classes: the view itself takes no style)
 	let view = matches!(KINDS.get().and_then(|k| k.get(ki)), Some(K::View | K::TypedView(_)));
@@ -1973,7 +2860,30 @@ fn style_pre(regs: &mut hook::Regs, _: usize) {
 
 fn style_post(_: usize, _: usize) {
 	if let Some((out, inter, hitbox)) = STYLE_OUT.with(|v| v.borrow_mut().pop()) {
+		// (a box BD is drawing for `::before`/`::after`: its own CSS)
+		if super::generated::style(out) {
+			return;
+		}
+		// (2498 paints with the styles computed at prepaint, and computes none
+		// while painting: CSS goes into those. Whose style it is comes from
+		// layout, where the element computing it is the one laid out)
+		let found = with_build(|b| match b.layout.last() {
+			Some(&top) => {
+				let r = &b.els[top as usize];
+				if matches!(r.kind, RecordKind::Element(ElementKind::Div)) {
+					b.inter_slot.insert(inter, (r.slot, top));
+				}
+				None
+			}
+			None => b.inter_slot.get(&inter).copied(),
+		})
+		.flatten();
+		let at_prepaint = found.filter(|_| super::paint::painting_none());
 		super::paint::style_computed(out, inter, hitbox);
+		if let Some((slot, i)) = at_prepaint {
+			let at = with_build(|b| b.els.get(i as usize).and_then(|r| r.bounds)).flatten();
+			super::paint::style_at_prepaint(out, inter, hitbox, slot, at, Some("div"));
+		}
 	}
 }
 
@@ -2039,7 +2949,7 @@ fn read_shared_string(abi: &SharedStringAbi, at: usize) -> Option<String> {
 	if abi.size > b.len() || !hook::safe_read(at, &mut b[..abi.size]) {
 		return None;
 	}
-	str_ref(abi.classify(&b[..abi.size])?)
+	str_owned(abi.classify(&b[..abi.size])?)
 }
 
 /// Plausible UI text: non-empty, no control characters but newlines/tabs.
@@ -2125,18 +3035,58 @@ fn styled_text(this: usize) -> Option<String> {
 	None
 }
 
-fn str_ref(r: StrRef<'_>) -> Option<String> {
-	let bytes = match r {
-		StrRef::Inline(b) => b.to_vec(),
+/// Id names: interned, so a name seen before costs no allocation.
+fn str_ref(r: StrRef<'_>) -> Option<std::sync::Arc<str>> {
+	with_str(r, intern)
+}
+
+/// UI text: changes too often to intern.
+fn str_owned(r: StrRef<'_>) -> Option<String> {
+	with_str(r, str::to_owned)
+}
+
+fn with_str<T>(r: StrRef<'_>, f: impl FnOnce(&str) -> T) -> Option<T> {
+	let mut buf = [0u8; 256];
+	let mut heap = Vec::new();
+	let bytes: &[u8] = match r {
+		StrRef::Inline(b) => b,
 		StrRef::Static { ptr, len } | StrRef::Arc { ptr, len } => {
-			let mut v = vec![0u8; len];
-			if !hook::safe_read(ptr, &mut v) {
+			if len > 64 * 1024 {
 				return None;
 			}
-			v
+			let dst = if len <= buf.len() {
+				&mut buf[..len]
+			} else {
+				heap.resize(len, 0);
+				&mut heap[..]
+			};
+			if !hook::safe_read(ptr, dst) {
+				return None;
+			}
+			dst
 		}
 	};
-	String::from_utf8(bytes).ok()
+	Some(f(std::str::from_utf8(bytes).ok()?))
+}
+
+/// The one shared copy of `s` (id names repeat every frame: no allocation
+/// once a name has been seen).
+fn intern(s: &str) -> std::sync::Arc<str> {
+	thread_local! {
+		static NAMES: std::cell::RefCell<HashSet<std::sync::Arc<str>>> = std::cell::RefCell::new(Default::default());
+	}
+	NAMES.with(|n| {
+		let mut n = n.borrow_mut();
+		if let Some(a) = n.get(s) {
+			return a.clone();
+		}
+		if n.len() > 100_000 {
+			n.clear();
+		}
+		let a: std::sync::Arc<str> = s.into();
+		n.insert(a.clone());
+		a
+	})
 }
 
 const VARIANTS: [&str; 10] = [
@@ -2169,11 +3119,11 @@ fn read_global_id(gid: usize) -> Vec<IdPart> {
 	}
 	data.chunks_exact(abi.g.stride)
 		.map(|c| match abi.e.classify(&abi.s, c) {
-			Some(RawId::Name(s)) => str_ref(s).map(IdPart::Name).unwrap_or(IdPart::Other("name?".into())),
+			Some(RawId::Name(s)) => str_ref(s).map(IdPart::Name).unwrap_or_else(|| IdPart::Other(intern("name?"))),
 			Some(RawId::Integer(i)) => IdPart::Integer(i),
 			Some(RawId::NamedInteger(s, i)) => str_ref(s).map(|n| IdPart::NamedInteger(n, i)).unwrap_or(IdPart::Integer(i)),
-			Some(RawId::Other(t)) => IdPart::Other(VARIANTS.get(t as usize).map(|s| s.to_string()).unwrap_or_else(|| format!("tag-{t}"))),
-			None => IdPart::Other("?".into()),
+			Some(RawId::Other(t)) => IdPart::Other(VARIANTS.get(t as usize).map(|s| intern(s)).unwrap_or_else(|| intern(&format!("tag-{t}")))),
+			None => IdPart::Other(intern("?")),
 		})
 		.collect()
 }
@@ -2224,7 +3174,7 @@ fn bounds_arg(regs: &hook::Regs) -> Option<[f32; 4]> {
 		return candidate(regs, src).filter(|q| plausible(*q));
 	}
 	// first prepaint of this frame = window root
-	let is_root = with_build(|b| b.paint.is_empty() && b.els.iter().all(|e| e.bounds.is_none())).unwrap_or(false);
+	let is_root = with_build(|b| b.paint.len() == b.view_marks.len() && b.els.iter().all(|e| e.bounds.is_none())).unwrap_or(false);
 	let mut s = SAMPLES.lock().ok()?;
 	s[0] += 1;
 	for src in 1..=4u8 {
@@ -2588,11 +3538,25 @@ static REFRESHING_FLAG: OnceLock<usize> = OnceLock::new();
 /// (`Window`'s invalidator field, `WindowInvalidator::set_dirty`), read from
 /// `refresh`'s code (its first load, its tail branch)
 static INVALIDATOR: OnceLock<(usize, usize)> = OnceLock::new();
+/// How `refresh` hands the invalidator to `set_dirty`: the handle's value
+/// (the `Rc` pointer, 2498) rather than a pointer to the field (2233)
+static SET_DIRTY_BY_VALUE: AtomicBool = AtomicBool::new(false);
+
+/// `set_dirty(true)` on the invalidator whose handle (the `Rc` pointer) is `h`,
+/// passed the way `refresh` passes it.
+fn set_dirty_on(set_dirty: usize, h: usize) {
+	let f: extern "C" fn(usize, bool) = unsafe { std::mem::transmute(set_dirty) };
+	if SET_DIRTY_BY_VALUE.load(Ordering::Relaxed) {
+		f(h, true);
+	} else {
+		f(&h as *const usize as usize, true);
+	}
+}
 /// each window's invalidator handle (the `Rc` inside it: stays put while the
 /// `Window` itself is moved around for drawing)
 static HANDLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// GPUI window → its invalidator handle (the `Rc` inside `WindowInvalidator`)
-static HANDLE_OF: std::sync::LazyLock<Mutex<HashMap<usize, usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static HANDLE_OF: std::sync::LazyLock<Mutex<HashMap<usize, usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::default()));
 /// `HashMap<EntityId, (), FxBuildHasher>::insert` (GPUI's own, for its
 /// set of dirty views)
 static DIRTY_INSERT: OnceLock<usize> = OnceLock::new();
@@ -2607,7 +3571,12 @@ static VIEWS_INVALIDATED: AtomicU64 = AtomicU64::new(0);
 /// False (nothing done) when anything isn't as expected: the caller then
 /// asks for a full frame instead.
 pub fn invalidate_views(window: usize, entities: &[u64]) -> bool {
-	if entities.is_empty() || std::env::var_os("BD_NO_VIEW_INVALIDATE").is_some() {
+	// (opt in, BD_VIEW_INVALIDATE=1: views rendered again outside a full
+	// frame come out wrong (lists in them empty, `::before`/`::after`
+	// missing) until the next full one; callers then ask for a full frame,
+	// which comes out right)
+	static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("BD_VIEW_INVALIDATE").is_some());
+	if entities.is_empty() || !*ON {
 		return false;
 	}
 	let (Some(&insert), Some(&(_, set_dirty))) = (DIRTY_INSERT.get(), INVALIDATOR.get()) else {
@@ -2654,8 +3623,7 @@ pub fn invalidate_views(window: usize, entities: &[u64]) -> bool {
 		ins(h + 0x18, e as u32, (e >> 32) as u32);
 	}
 	unsafe { *((h + 0x10) as *mut i64) = 0 };
-	let f: extern "C" fn(*const usize, bool) = unsafe { std::mem::transmute(set_dirty) };
-	f(&h, true);
+	set_dirty_on(set_dirty, h);
 	let n = VIEWS_INVALIDATED.fetch_add(entities.len() as u64, Ordering::Relaxed);
 	if n % 50 == 0 {
 		status(
@@ -2668,11 +3636,14 @@ pub fn invalidate_views(window: usize, entities: &[u64]) -> bool {
 }
 
 /// Elements (this frame's address) → the entity of the view they're in
-static VIEW_ENTITY_OF: std::sync::LazyLock<Mutex<HashMap<usize, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static VIEW_ENTITY_OF: std::sync::LazyLock<Mutex<HashMap<usize, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::default()));
 
-/// The entity of the view the element laid out at `slot` is in.
-pub fn view_entity_of(slot: usize) -> Option<u64> {
-	VIEW_ENTITY_OF.try_lock().ok()?.get(&slot).copied()
+/// The text key and view entity of the element laid out at `slot` (this
+/// frame's address), for a whole walk: each lock taken once, not per element.
+pub fn with_slot_maps<R>(f: impl FnOnce(&dyn Fn(usize) -> Option<u64>, &dyn Fn(usize) -> Option<u64>) -> R) -> R {
+	let texts = TEXT_KEYS.try_lock().ok();
+	let views = VIEW_ENTITY_OF.try_lock().ok();
+	f(&|slot| texts.as_ref()?.get(&slot).copied(), &|slot| views.as_ref()?.get(&slot).copied())
 }
 
 /// `Window::content_mask`: (stack length field, stack pointer field) — it
@@ -2926,24 +3897,50 @@ fn content_mask_fields(f: usize) -> Option<(usize, usize)> {
 	(rn1 == 0 && rn2 == 0 && ptr + 8 == len).then_some((len, ptr))
 }
 
-fn invalidator_of_refresh(f: usize) -> Option<(usize, usize)> {
+/// (`Window`'s invalidator field, `set_dirty`, whether the handle goes by
+/// value) from `refresh`: `ldr xN, [x0, #field]` first; the tail call `b
+/// set_dirty` last, with x0 set by `add x0, x0, #field` or `add x0, x0, xM`
+/// after `mov wM, #field` (a pointer to the field) or `mov x0, xN` (the handle itself). Anything else: `None`.
+fn invalidator_of_refresh(f: usize) -> Option<(usize, usize, bool)> {
 	let mut code = [0u8; 96];
 	if !hook::safe_read(f, &mut code) {
 		return None;
 	}
 	let w: Vec<u32> = code.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
-	let (_, rn, field) = betterdiscord::arm64::decode_ldr_x_uimm(w[0])?;
+	let (rt, rn, field) = betterdiscord::arm64::decode_ldr_x_uimm(w[0])?;
 	if rn != 0 {
 		return None;
 	}
-	let target = w
+	let (at, target) = w
 		.iter()
 		.enumerate()
 		.find_map(|(i, &insn)| match betterdiscord::arm64::decode_b(insn, f + i * 4) {
-			Some((false, t)) => Some(t),
+			Some((false, t)) => Some((i, t)),
 			_ => None,
 		})?;
-	Some((field, target))
+	// the last write to x0 before the branch
+	let by_value = w[..at].iter().enumerate().rev().find_map(|(k, &insn)| {
+		if insn & 0x1f != 0 {
+			return None; // not writing x0 (every form checked writes rd in bits 0-4)
+		}
+		// add x0, x0, #field
+		if insn & 0xffc0_0000 == 0x9100_0000 && (insn >> 5) & 0x1f == 0 {
+			return Some((((insn >> 10) & 0xfff) as usize == field).then_some(false));
+		}
+		// add x0, x0, xM with `mov wM, #field` before it
+		if insn & 0xffe0_fc00 == 0x8b00_0000 && (insn >> 5) & 0x1f == 0 {
+			let rm = (insn >> 16) & 0x1f;
+			let set = w[..k].iter().rev().find(|&&m| m & 0x1f == rm)?;
+			let movz = set & 0x7f80_0000 == 0x5280_0000;
+			return Some((movz && ((set >> 5) & 0xffff) as usize == field).then_some(false));
+		}
+		// mov x0, xN (orr x0, xzr, xN)
+		if insn & 0xffe0_ffe0 == 0xaa00_03e0 {
+			return Some((((insn >> 16) & 0x1f) as usize == rt as usize).then_some(true));
+		}
+		Some(None)
+	})??;
+	Some((field, target, by_value))
 }
 
 fn refreshing_flag_offset(f: usize) -> Option<usize> {
@@ -3027,7 +4024,6 @@ pub fn nudge_redraw() {
 			status("gpui.redraw", true, "skipped: inside a draw");
 			return;
 		}
-		let f: extern "C" fn(*const usize, bool) = unsafe { std::mem::transmute(set_dirty) };
 		let free = |h: usize| {
 			// `RefCell` borrow flag: only when nobody holds it
 			let mut flag = [0u8; 8];
@@ -3044,7 +4040,7 @@ pub fn nudge_redraw() {
 				hook::safe_read(a, &mut b).then(|| u64::from_le_bytes(b))
 			};
 			let before = byte(h + 0x71).map(|b| b & 0xff);
-			f(&h, true);
+			set_dirty_on(set_dirty, h);
 			let after = byte(h + 0x71).map(|b| b & 0xff);
 			let cb = byte(h + 0x38);
 			done += 1;

@@ -188,8 +188,23 @@ pub fn view_entity_in(this: usize) -> Option<u64> {
 	})?
 }
 
+/// Every `[ptr → Rust type path][len]` pair in `bytes` (8-aligned), with
+/// its offset.
+pub fn type_names_in(bytes: &[u8]) -> Vec<(usize, &'static str)> {
+	let word = |o: usize| usize::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
+	(0..bytes.len().saturating_sub(16))
+		.step_by(8)
+		.filter_map(|o| type_name_at(word(o), word(o + 8)).map(|n| (o, n)))
+		.collect()
+}
+
+/// The type path at `[ptr][len]` (`p`, `len`), if it is one.
+pub fn type_name_pair(p: usize, len: usize) -> Option<&'static str> {
+	type_name_at(p, len)
+}
+
 /// The signature at exactly the start of `bytes` (24 bytes).
-fn find_signature_exact(bytes: &[u8]) -> Option<(usize, &'static str)> {
+pub fn find_signature_exact(bytes: &[u8]) -> Option<(usize, &'static str)> {
 	let text = &RANGES.get()?.text;
 	let word = |o: usize| usize::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
 	text.contains(&word(0)).then(|| type_name_at(word(8), word(16)).map(|n| (0, n))).flatten()
@@ -238,7 +253,7 @@ static NAME_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
 static NAME_OFFSETS: Mutex<std::collections::BTreeMap<usize, u32>> = Mutex::new(std::collections::BTreeMap::new());
 
 /// Find `[fn ptr in __text][type name ptr][len]` in `bytes` (8-aligned).
-fn find_signature(bytes: &[u8]) -> Option<(usize, &'static str)> {
+pub fn find_signature(bytes: &[u8]) -> Option<(usize, &'static str)> {
 	let text = &RANGES.get()?.text;
 	let word = |o: usize| usize::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
 	(0..bytes.len().saturating_sub(24)).step_by(8).find_map(|o| {

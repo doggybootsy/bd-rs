@@ -12,6 +12,9 @@
 //! - `views.tree`                     -> `Vec<`[`WindowNode`]`>`
 //! - `views.highlight` {id: u64|null} -> null      (null clears)
 //! - `plugins.list`                   -> `Vec<`[`PluginEntry`]`>`
+//! - `addons.list`                    -> [`AddonsList`]
+//! - `addons.set` {kind: "plugin"|"theme", id, enabled} -> [`AddonsList`]
+//!   (a plugin by its `id`, a theme by its `file`; kept for the next launch)
 //! - `logs.recent`                    -> `Vec<`[`LogLine`]`>`
 //! - `logs.subscribe`                 -> null, then `log` events with [`LogLine`]
 //! - `elements.tree`                  -> `Vec<`[`ElementWindow`]`>`  (GPUI UI via AccessKit)
@@ -111,6 +114,37 @@ pub struct PluginEntry {
 	pub author: String,
 	pub description: String,
 	pub failed: bool,
+	/// switched on (started); off: loaded, not started
+	#[serde(default = "yes")]
+	pub enabled: bool,
+}
+
+fn yes() -> bool {
+	true
+}
+
+/// A theme in the themes folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeEntry {
+	/// file name in the themes folder: what tells themes apart
+	pub file: String,
+	pub name: String,
+	pub version: String,
+	pub author: String,
+	pub description: String,
+	pub enabled: bool,
+	/// CSS errors when it was last applied
+	#[serde(default)]
+	pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AddonsList {
+	pub plugins: Vec<PluginEntry>,
+	pub themes: Vec<ThemeEntry>,
+	/// where themes go (empty: unknown)
+	#[serde(default)]
+	pub themes_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,6 +157,11 @@ pub struct LogLine {
 
 /// Default discovery file location for the current OS.
 pub fn default_discovery_path() -> Option<PathBuf> {
+	// (a second instance, e.g. a test launch, must not take over the
+	// discovery file of the one in use)
+	if let Some(p) = std::env::var_os("BD_INSPECTOR_DISCOVERY") {
+		return Some(PathBuf::from(p));
+	}
 	let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?);
 	Some(if cfg!(target_os = "macos") {
 		home.join("Library/Application Support/BetterDiscord Phoenix/inspector.json")
@@ -286,7 +325,7 @@ impl From<&bd_css::element::IdPart> for GpuiIdPart {
 		use bd_css::element::IdPart::*;
 		match p {
 			Name(n) => GpuiIdPart {
-				name: Some(n.clone()),
+				name: Some(n.to_string()),
 				..Default::default()
 			},
 			Integer(i) => GpuiIdPart {
@@ -294,12 +333,12 @@ impl From<&bd_css::element::IdPart> for GpuiIdPart {
 				..Default::default()
 			},
 			NamedInteger(n, i) => GpuiIdPart {
-				name: Some(n.clone()),
+				name: Some(n.to_string()),
 				index: Some(*i),
 				other: None,
 			},
 			Other(v) => GpuiIdPart {
-				other: Some(v.clone()),
+				other: Some(v.to_string()),
 				..Default::default()
 			},
 		}
@@ -310,10 +349,10 @@ impl From<&GpuiIdPart> for bd_css::element::IdPart {
 	fn from(p: &GpuiIdPart) -> Self {
 		use bd_css::element::IdPart::*;
 		match (&p.name, p.index) {
-			(Some(n), Some(i)) => NamedInteger(n.clone(), i),
-			(Some(n), None) => Name(n.clone()),
+			(Some(n), Some(i)) => NamedInteger(n.as_str().into(), i),
+			(Some(n), None) => Name(n.as_str().into()),
 			(None, Some(i)) => Integer(i),
-			(None, None) => Other(p.other.clone().unwrap_or_default()),
+			(None, None) => Other(p.other.as_deref().unwrap_or_default().into()),
 		}
 	}
 }

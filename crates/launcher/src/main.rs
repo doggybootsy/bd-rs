@@ -39,6 +39,7 @@ fn run() -> Result<()> {
 		display_name: profile::BD_NAME.into(),
 		env: profile::phoenix_env(&cfg),
 		debuggable: cfg.debuggable,
+		symbols_dir: Some(res.join("symbols")),
 	};
 	let app = patcher::macos::prepare(&opts)?;
 	let st = Command::new("/usr/bin/open").arg(&app).status()?;

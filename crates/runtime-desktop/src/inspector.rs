@@ -147,6 +147,64 @@ fn serve(conn: TcpStream, token: &str, started: Instant) -> std::io::Result<()> 
 }
 
 /// Serialize to a JSON value (protocol types always serialize).
+fn plugin_entries() -> Vec<PluginEntry> {
+	crate::plugins::list()
+		.into_iter()
+		.map(|p| PluginEntry {
+			id: p.id.to_string(),
+			name: p.manifest.name,
+			version: p.manifest.version,
+			author: p.manifest.author,
+			description: p.manifest.description,
+			failed: p.failed,
+			enabled: p.enabled,
+		})
+		.collect()
+}
+
+fn themes_dir() -> Option<std::path::PathBuf> {
+	#[cfg(target_os = "macos")]
+	return crate::macos::paint::themes_dir();
+	#[cfg(not(target_os = "macos"))]
+	None
+}
+
+fn addons_list() -> AddonsList {
+	let dir = themes_dir();
+	let themes = dir
+		.as_deref()
+		.map(betterdiscord::themes::scan)
+		.unwrap_or_default()
+		.into_iter()
+		.map(|t| ThemeEntry {
+			#[cfg(target_os = "macos")]
+			errors: if t.enabled { crate::macos::paint::theme_errors(&t.file) } else { vec![] },
+			#[cfg(not(target_os = "macos"))]
+			errors: vec![],
+			file: t.file,
+			name: t.meta.name,
+			version: t.meta.version,
+			author: t.meta.author,
+			description: t.meta.description,
+			enabled: t.enabled,
+		})
+		.collect();
+	AddonsList {
+		plugins: plugin_entries(),
+		themes,
+		themes_dir: dir.map(|d| d.display().to_string()).unwrap_or_default(),
+	}
+}
+
+/// Switch a theme on or off and restyle with it.
+fn set_theme_enabled(file: &str, on: bool) -> Result<(), String> {
+	let dir = themes_dir().ok_or("no themes folder")?;
+	betterdiscord::themes::set_enabled(&dir, file, on)?;
+	#[cfg(target_os = "macos")]
+	crate::macos::paint::reload_themes();
+	Ok(())
+}
+
 fn json_of<T: serde::Serialize>(v: &T) -> Value {
 	serde_json::to_value(v).unwrap_or_default()
 }
@@ -197,19 +255,19 @@ fn handle(req: &Request, writer: &Arc<Mutex<TcpStream>>, started: Instant) -> Re
 				Err("views.highlight not implemented on this platform".into())
 			}
 		}
-		"plugins.list" => Ok(json_of(
-			&crate::plugins::list()
-				.into_iter()
-				.map(|p| PluginEntry {
-					id: p.id.to_string(),
-					name: p.manifest.name,
-					version: p.manifest.version,
-					author: p.manifest.author,
-					description: p.manifest.description,
-					failed: p.failed,
-				})
-				.collect::<Vec<_>>(),
-		)),
+		"plugins.list" => Ok(json_of(&plugin_entries())),
+		"addons.list" => Ok(json_of(&addons_list())),
+		"addons.set" => {
+			let kind = req.params.get("kind").and_then(Value::as_str).unwrap_or_default();
+			let id = req.params.get("id").and_then(Value::as_str).unwrap_or_default();
+			let on = req.params.get("enabled").and_then(Value::as_bool).ok_or("enabled: bool required")?;
+			match kind {
+				"plugin" => crate::plugins::set_enabled(id, on)?,
+				"theme" => set_theme_enabled(id, on)?,
+				_ => return Err(format!("unknown addon kind {kind:?}")),
+			}
+			Ok(json_of(&addons_list()))
+		}
 		"logs.recent" => Ok(json_of(&betterdiscord::log::recent().into_iter().map(log_line).collect::<Vec<_>>())),
 		"logs.subscribe" => {
 			let rx = betterdiscord::log::subscribe();
@@ -288,6 +346,29 @@ fn handle(req: &Request, writer: &Arc<Mutex<TcpStream>>, started: Instant) -> Re
 				Err("gpui.style not implemented on this platform".into())
 			}
 		}
+		// (testing: synthetic input, straight to the window: the Mac's own
+		// pointer and keyboard are left alone)
+		m if m.starts_with("input.") => input(m, &req.params),
+		// (the windows `input.*` can go to, with their window numbers)
+		"window.list" => {
+			#[cfg(target_os = "macos")]
+			return Ok(crate::macos::input::windows_json());
+			#[cfg(not(target_os = "macos"))]
+			Err("window.list not implemented on this platform".into())
+		}
+		// (the displays awake, as input keeps them: before a capture)
+		"display.wake" => {
+			#[cfg(target_os = "macos")]
+			crate::macos::input::wake();
+			Ok(Value::Bool(true))
+		}
+		// (testing: this instance's windows to the front, un-minimised)
+		"window.front" => {
+			#[cfg(target_os = "macos")]
+			return Ok(serde_json::json!({ "windows": crate::macos::gpui::bring_to_front() }));
+			#[cfg(not(target_os = "macos"))]
+			Err("window.front not implemented on this platform".into())
+		}
 		"gpui.records" => {
 			#[cfg(target_os = "macos")]
 			return Ok(crate::macos::gpuitree::records_json());
@@ -327,4 +408,63 @@ fn phoenix_build() -> Option<String> {
 	let s = rest.find("<string>")? + 8;
 	let e = rest[s..].find("</string>")?;
 	Some(rest[s..s + e].to_owned())
+}
+
+/// `input.*`: synthetic pointer and keyboard input for a window (see
+/// `macos::input`). Return (alone, or a newline typed) would send what's
+/// typed: refused unless `allow_send` is true.
+#[cfg(target_os = "macos")]
+fn input(method: &str, p: &Value) -> Result<Value, String> {
+	use crate::macos::input as i;
+	let num = |k: &str| p.get(k).and_then(Value::as_f64);
+	let at = || -> Result<(f64, f64), String> { Ok((num("x").ok_or("x required")?, num("y").ok_or("y required")?)) };
+	let window = p.get("window").and_then(Value::as_u64).map(|w| w as usize);
+	let mods: Vec<String> = p
+		.get("modifiers")
+		.and_then(Value::as_array)
+		.map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+		.unwrap_or_default();
+	let mods = i::modifier_flags(&mods)?;
+	let button = i::Button::parse(p.get("button").and_then(Value::as_str).unwrap_or(""))?;
+	let allow_send = p.get("allow_send").and_then(Value::as_bool).unwrap_or(false);
+	match method {
+		"input.move" => {
+			let (x, y) = at()?;
+			i::pointer_move(window, x, y, mods)?;
+		}
+		"input.click" => {
+			let (x, y) = at()?;
+			let count = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 3) as isize;
+			i::click(window, x, y, button, count, mods)?;
+		}
+		"input.down" | "input.up" => {
+			let (x, y) = at()?;
+			i::button(window, x, y, button, method == "input.down", 1, mods)?;
+		}
+		"input.scroll" => {
+			let (x, y) = at()?;
+			i::scroll(window, x, y, num("dx").unwrap_or(0.0), num("dy").unwrap_or(0.0), mods)?;
+		}
+		"input.key" => {
+			let key = p.get("key").and_then(Value::as_str).ok_or("key required")?;
+			if i::sends(key, mods) && !allow_send {
+				return Err("Return would send what's typed: pass allow_send: true".into());
+			}
+			i::key(window, key, mods)?;
+		}
+		"input.text" => {
+			let text = p.get("text").and_then(Value::as_str).ok_or("text required")?;
+			if text.contains(['\n', '\r']) && !allow_send {
+				return Err("a newline would send what's typed: pass allow_send: true".into());
+			}
+			i::text(window, text)?;
+		}
+		_ => return Err(format!("unknown method {method}")),
+	}
+	Ok(Value::Bool(true))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn input(_: &str, _: &Value) -> Result<Value, String> {
+	Err("input not implemented on this platform".into())
 }

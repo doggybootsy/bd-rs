@@ -1,5 +1,5 @@
 <script lang="rust" module>
-	use super::tabs::{ConsoleTab, CssTab, ElementsTab, PluginsTab, RuntimeTab, ViewsTab};
+	use super::tabs::{AddonsTab, ConsoleTab, CssTab, ElementsTab, RuntimeTab, ViewsTab};
 	use super::widgets::{Check, IconButton};
 	use crate::session::{Session, TABS, Tab, icon};
 	use std::path::PathBuf;
@@ -54,8 +54,8 @@
 			<ConsoleTab />
 		{:else if session.tab.get() == Tab::Css}
 			<CssTab />
-		{:else if session.tab.get() == Tab::Plugins}
-			<PluginsTab />
+		{:else if session.tab.get() == Tab::Addons}
+			<AddonsTab />
 		{:else}
 			<RuntimeTab />
 		{/if}

@@ -8,7 +8,10 @@
 //! cargo run -p cli -- inspect             # open the inspector
 //! ```
 
+mod download;
 mod macho_file;
+mod mcp;
+mod symbols;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -49,6 +52,31 @@ enum Cmd {
 	Plugins,
 	/// Build and open the inspector (connects to the running BetterDiscord)
 	Inspect,
+	/// MCP server (stdio) driving the running BetterDiscord: screenshots,
+	/// the GPUI tree, styles, addons, and (with --allow-input) pointer and
+	/// keyboard input made for its window, not the Mac's. Launch BD with
+	/// `BD_BACKGROUND=ghost` to keep it on a display of its own.
+	Mcp {
+		/// Offer the input tools (click, type, …): they act on a real account
+		#[arg(long)]
+		allow_input: bool,
+		/// Let Return and newlines through (they send what's typed)
+		#[arg(long, requires = "allow_input")]
+		allow_send: bool,
+	},
+	/// Download the latest Phoenix from Discord's update server into
+	/// phoenix-builds/<build>.app ("Discord Development" or "Discord Phoenix")
+	Download {
+		/// Update channel
+		#[arg(long, default_value = "development")]
+		channel: String,
+		/// A specific host version (e.g. 2.0.1) instead of the latest
+		#[arg(long)]
+		version: Option<String>,
+		/// Replace the build if it's already there
+		#[arg(long)]
+		force: bool,
+	},
 	/// Format with tabs (rustfmt.toml): `cargo fmt` for both workspaces and
 	/// every `.svelte` (scripts through rustfmt, markup/style re-indented).
 	/// With paths, only those `.rs`/`.svelte` files.
@@ -93,10 +121,84 @@ enum Cmd {
 		#[arg(long, default_value_t = 16)]
 		slack: u64,
 	},
+	/// Name a stripped Phoenix build's functions by matching its code against
+	/// a build that has names; writes phoenix-symbols/<build>.symbols, which
+	/// `bd patch`/`bd run` put into the clone
+	Symbols {
+		/// Phoenix build in ./phoenix-builds (e.g. 2498), or a path to an .app / binary
+		build: String,
+		/// Build with names to match against (default: the newest one in ./phoenix-builds)
+		#[arg(long)]
+		from: Option<String>,
+		/// Output file
+		#[arg(long)]
+		out: Option<PathBuf>,
+		/// Instead: list the build's names (its own, or the generated ones)
+		/// whose demangled form contains this text, with their offsets
+		#[arg(long)]
+		find: Option<String>,
+	},
 }
 
 fn repo() -> PathBuf {
 	Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// A Phoenix build number in ./phoenix-builds, an .app, or an executable → the executable.
+fn phoenix_exe(build: &str) -> Result<PathBuf> {
+	let p = PathBuf::from(build);
+	if p.is_file() {
+		return Ok(p);
+	}
+	let app = if p.exists() {
+		p
+	} else {
+		repo().join("phoenix-builds").join(format!("{build}.app"))
+	};
+	let exe = patcher::macos::read_plist(&app.join("Contents/Info.plist"))?
+		.get("CFBundleExecutable")
+		.and_then(|v| v.as_string())
+		.context("no exe")?
+		.to_owned();
+	Ok(app.join("Contents/MacOS").join(exe))
+}
+
+/// The .app an executable is in.
+fn app_of(exe: &Path) -> Option<PathBuf> {
+	exe.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
+}
+
+/// Where `bd symbols` writes, and `bd patch` looks for, a build's names.
+fn symbols_path(build: &str) -> PathBuf {
+	repo().join("phoenix-symbols").join(format!("{build}.symbols"))
+}
+
+/// The newest build in ./phoenix-builds, other than `target`, whose binary has names.
+fn default_reference(target: &Path) -> Result<PathBuf> {
+	let mut builds: Vec<(u64, PathBuf)> = std::fs::read_dir(repo().join("phoenix-builds"))?
+		.flatten()
+		.map(|e| e.path())
+		.filter(|p| p.extension().is_some_and(|e| e == "app"))
+		.filter_map(|app| Some((patcher::macos::bundle_build(&app).ok()?.parse().ok()?, app)))
+		.collect();
+	builds.sort();
+	for (_, app) in builds.into_iter().rev() {
+		let Ok(exe) = phoenix_exe(&app.display().to_string()) else { continue };
+		if exe.canonicalize().ok() == target.canonicalize().ok() {
+			continue;
+		}
+		let named = macho_file::MachO::open(&exe)
+			.ok()
+			.and_then(|m| {
+				m.exports_trie_bytes()
+					.map(|t| betterdiscord::apple::symbols::find_orphan_root(t).is_some())
+			})
+			.unwrap_or(false);
+		if named {
+			return Ok(exe);
+		}
+	}
+	bail!("no build with names in ./phoenix-builds; pass --from")
 }
 
 fn dev_config() -> Config {
@@ -233,6 +335,7 @@ fn patch(t: &Target, debug: bool) -> Result<(PathBuf, Config)> {
 		display_name: profile::BD_NAME.into(),
 		env: profile::phoenix_env(&cfg),
 		debuggable: cfg.debuggable,
+		symbols_dir: Some(repo().join("phoenix-symbols")),
 	};
 	Ok((patcher::macos::prepare(&opts)?, cfg))
 }
@@ -254,6 +357,13 @@ fn build_app(debug: bool) -> Result<PathBuf> {
 	let icns = format!("{}.icns", profile::ICON_NAME);
 	std::fs::copy(icon.join(&icns), res.join(&icns))?;
 	std::fs::write(res.join("bd-config.json"), serde_json::to_vec_pretty(&dev_config())?)?;
+	// names for stripped builds (`bd symbols`), picked by build when patching
+	if let Ok(rd) = std::fs::read_dir(repo().join("phoenix-symbols")) {
+		std::fs::create_dir_all(res.join("symbols"))?;
+		for p in rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "symbols")) {
+			std::fs::copy(&p, res.join("symbols").join(p.file_name().unwrap()))?;
+		}
+	}
 
 	let mut info = plist::Dictionary::new();
 	for (k, v) in [
@@ -277,9 +387,16 @@ fn build_app(debug: bool) -> Result<PathBuf> {
 	Ok(app)
 }
 
+/// The latest Phoenix of `channel` from Discord's update server, into
+/// phoenix-builds/<build>.app (see `download`).
+fn download_phoenix(channel: &str, version: Option<&str>, force: bool) -> Result<PathBuf> {
+	download::download(&repo().join("phoenix-builds"), channel, version, force)
+}
+
 fn main() -> Result<()> {
 	betterdiscord::log::init();
 	let cli = Cli::parse();
+
 	match &cli.cmd {
 		Cmd::Fmt { check, paths } => {
 			if !format_repo(*check, paths)? {
@@ -303,28 +420,67 @@ fn main() -> Result<()> {
 			let app = build_app(cli.debug)?;
 			println!("{}", app.display());
 		}
+		Cmd::Download { channel, version, force } => {
+			let app = download_phoenix(channel, version.as_deref(), *force)?;
+			println!("{}", app.display());
+		}
+		Cmd::Mcp { allow_input, allow_send } => mcp::run(mcp::Options {
+			allow_input: *allow_input,
+			allow_send: *allow_send,
+		})?,
 		Cmd::Inspect => {
 			let app = build_inspector_app(cli.debug)?;
 			sh(Command::new("/usr/bin/open").arg(&app))?;
 			println!("{}", app.display());
 		}
-		Cmd::Xref { build, strings, slack } => {
-			let p = PathBuf::from(&build);
-			let bin = if p.exists() && p.is_file() {
-				p
-			} else {
-				let app = if p.exists() {
-					p
-				} else {
-					repo().join("phoenix-builds").join(format!("{build}.app"))
-				};
-				let exe = patcher::macos::read_plist(&app.join("Contents/Info.plist"))?
-					.get("CFBundleExecutable")
-					.and_then(|v| v.as_string())
-					.context("no exe")?
-					.to_owned();
-				app.join("Contents/MacOS").join(exe)
+		Cmd::Symbols {
+			build,
+			find: Some(text),
+			out,
+			..
+		} => {
+			let target = phoenix_exe(build)?;
+			let m = macho_file::MachO::open(&target)?;
+			let own = m
+				.exports_trie_bytes()
+				.filter(|t| betterdiscord::apple::symbols::find_orphan_root(t).is_some())
+				.map(<[u8]>::to_vec);
+			let trie = match own {
+				Some(t) => t,
+				None => {
+					let p = match out {
+						Some(o) => o.clone(),
+						None => symbols_path(&patcher::macos::bundle_build(&app_of(&target).context("pass --out")?)?),
+					};
+					std::fs::read(&p).with_context(|| format!("{} (run `bd symbols {build}` first)", p.display()))?
+				}
 			};
+			let t = betterdiscord::apple::symbols::SymbolTable::from_trie(&trie, |_| true, |d| d.contains(text.as_str()))
+				.map_err(|e| anyhow::anyhow!(e))?;
+			let mut all: Vec<(usize, &str)> = t.iter().flat_map(|(n, offs)| offs.iter().map(move |&o| (o, n))).collect();
+			all.sort();
+			for (o, n) in all {
+				println!("{:#x} {n}", m.text_vm + o as u64);
+			}
+		}
+		Cmd::Symbols { build, from, out, .. } => {
+			let target = phoenix_exe(build)?;
+			let reference = match from {
+				Some(f) => phoenix_exe(f)?,
+				None => default_reference(&target)?,
+			};
+			let out = match out {
+				Some(o) => o.clone(),
+				None => symbols_path(&patcher::macos::bundle_build(
+					&app_of(&target).context("target isn't inside an .app; pass --out")?,
+				)?),
+			};
+			eprintln!("reference: {}\ntarget:    {}", reference.display(), target.display());
+			symbols::generate(&reference, &target, &out)?;
+			println!("{}", out.display());
+		}
+		Cmd::Xref { build, strings, slack } => {
+			let bin = phoenix_exe(build)?;
 			let m = macho_file::MachO::open(&bin)?;
 			for s in strings.iter() {
 				let hits = m.find_string(s.as_bytes());

@@ -1,0 +1,333 @@
+/**
+ * @name system24 (Phoenix port)
+ * @author refact0r
+ * @version 1.0.0
+ * @description TUI-style theme: flat greys, square bordered panels, monospace text.
+ * @source https://github.com/refact0r/system24
+ *
+ * A port of system24 by refact0r (MIT License, Copyright (c) 2025 refact0r)
+ * to Discord's Rust client. The original targets the web client's classes;
+ * Phoenix has none of those, so the rules here target Phoenix's own element
+ * ids. Colours are system24's defaults, converted from oklch to hex.
+ *
+ * Panel labels are `::after` boxes on each frame's top edge, with the
+ * window's background behind them so they cut the border line.
+ *
+ * Phoenix lays out and draws all of it (borders, labels and text colours
+ * included); BD only sets its styles.
+ */
+
+:root {
+	--font: "Menlo";
+
+	--text-1: #eeeeee;
+	--text-2: #cdcdcd;
+	--text-3: #adadad;
+	--text-4: #808080;
+	--text-5: #484848;
+
+	--bg-1: #303030;
+	--bg-2: #262626;
+	--bg-3: #1d1d1d;
+	--bg-4: #141414;
+
+	--hover: #232323;
+	--active: #2e2e2e;
+	--accent: #b38bd6;
+
+	--border-thickness: 2px;
+	--border: #333333;
+	--border-hover: var(--accent);
+	--gap: 12px;
+	--user-panel-height: 62px;
+}
+
+/* ---- unrounding: everything square, avatars and icons too --------------- */
+
+* {
+	border-radius: 0 !important;
+}
+
+/* ---- the window --------------------------------------------------------- */
+
+#root,
+#workspace,
+#app-body,
+#app-title,
+#title-bar,
+.main-split,
+.region,
+.rail-view,
+.side-pane-layer {
+	background-color: var(--bg-4);
+	font-family: var(--font);
+}
+
+/* ---- panels: a border, and a label cut into its top edge ---------------- */
+
+#rail-nav,
+#sidebar-nav,
+#friends-header,
+#friends-tab-panel,
+#friends-active-now,
+#user-panels,
+#channel-header,
+#chat-messages-section,
+#composer-backing {
+	border: var(--border-thickness) solid var(--border);
+	background-color: var(--bg-4);
+}
+
+#rail-nav:hover,
+#sidebar-nav:hover,
+#friends-header:hover,
+#friends-tab-panel:hover,
+#friends-active-now:hover,
+#user-panels:hover,
+#channel-header:hover,
+#chat-messages-section:hover,
+#composer-backing:hover {
+	border-color: var(--border-hover);
+}
+
+/* what's inside them (Phoenix gives some their own background) */
+#rail,
+#dm-header,
+#dm-list-box,
+#friends-header-children,
+#friends-new-gdm,
+#friends-tab-panel > *,
+#friends-list,
+#friends-active-now-list,
+#account-row {
+	background-color: var(--bg-4);
+}
+
+#rail-nav::after {
+	content: "nav";
+}
+#sidebar-nav::after {
+	content: "channels";
+}
+#friends-header::after {
+	content: "friends";
+}
+#friends-tab-panel::after {
+	content: "list";
+}
+#friends-active-now::after {
+	content: "activity";
+}
+#user-panels::after {
+	content: "user";
+}
+#channel-header::after {
+	content: "channel";
+}
+#chat-messages-section::after {
+	content: "chat";
+}
+#composer-area::after {
+	content: "input";
+}
+
+#rail-nav::after,
+#sidebar-nav::after,
+#friends-header::after,
+#friends-tab-panel::after,
+#friends-active-now::after,
+#user-panels::after,
+#channel-header::after,
+#chat-messages-section::after,
+#composer-area::after {
+	top: -9px;
+	left: 8px;
+	padding: 0 4px;
+	background-color: var(--bg-4);
+	color: var(--text-5);
+	font-family: var(--font);
+	font-size: 14px;
+}
+
+/* ---- placement: a gap around and between panels (the one above them has
+   room for their labels) ---------------------------------------------------
+   Phoenix sizes each panel to fill its region, so the gaps are padding on
+   the regions (a margin would only move the panel, not shrink it). */
+
+/* (Phoenix's box around the rail already stops 54px above the window's
+   bottom, the room its own user panel takes: the rest of ours, and the gaps,
+   go in its padding. Nothing here depends on the title bar's height, which
+   channel tabs change) */
+.rail-view {
+	width: calc(72px + var(--gap));
+	padding: var(--gap) 0 calc(var(--user-panel-height) + 2 * var(--gap) - 54px) var(--gap);
+}
+
+/* (the frame's border inside it: the servers scroll under the frame, not
+   over its edge) */
+#rail-nav {
+	padding: var(--border-thickness);
+}
+
+/* (Phoenix puts the column right of the rail 72px in, however wide the rail
+   is, and drew it over the rail frame's right edge: the gap goes inside it) */
+:has(> * > * > .region > #sidebar-nav) {
+	padding-left: var(--gap);
+}
+
+/* (Phoenix's box around the channel list: no border or rounded corner of
+   its own) */
+:has(> .region) {
+	border-width: 0;
+	background-color: var(--bg-4);
+}
+
+/* (room above the first server, off the frame's edge) */
+#rail {
+	padding-top: 6px;
+}
+
+.region:has(> #sidebar-nav) {
+	padding: var(--gap) 0 calc(var(--user-panel-height) + 2 * var(--gap)) var(--gap);
+}
+
+/* (the sidebar's width is its own, set when it is dragged: narrower by the
+   gap on its left. Dragging it resets this until the next restyle. The gap
+   on its right is the next column's: a server's banner, as wide as the
+   sidebar was, goes under that column instead of showing in the gap; the
+   rail's gap moved the region right by one) */
+#sidebar-nav {
+	width: calc(303px - var(--gap));
+}
+
+.main-split {
+	padding: 0 var(--gap) var(--gap) 0;
+}
+
+/* (the page clips at its top: the gap above its panels goes inside it, or
+   their labels would be cut) */
+#friends-main {
+	background-color: var(--bg-4);
+	padding: var(--gap) 0 0 var(--gap);
+}
+
+#friends-header {
+	margin-bottom: var(--gap);
+}
+
+#friends-active-now {
+	margin-left: var(--gap);
+}
+
+/* the user panel: one box along the bottom, under both the rail and the
+   channel list (which end a gap above it). Phoenix puts it at the bottom of
+   a box of its own over both (8px padding inside): the margins line it up
+   with them, a gap above the window's bottom */
+#user-panels {
+	margin: 0 0 calc(var(--gap) - 8px) calc(var(--gap) - 8px);
+	width: 375px;
+	height: var(--user-panel-height);
+}
+
+#account-trigger {
+	flex-grow: 1;
+}
+
+/* ---- the channel view: header, chat and input, each its own panel ------ */
+
+/* (the gaps go in the column holding the header and the chat) */
+:has(> * > #channel-header) {
+	background-color: var(--bg-4);
+	padding: var(--gap) 0 0 var(--gap);
+	row-gap: var(--gap);
+}
+
+#composer-area {
+	margin-top: var(--gap);
+}
+
+/* ---- lists -------------------------------------------------------------- */
+
+#dm-wrap:hover,
+#friends:hover,
+#dm-shop-row-item:hover,
+#friend:hover {
+	background-color: var(--hover);
+}
+
+#active {
+	background-color: var(--bg-3);
+}
+
+/* ---- the channel list ---------------------------------------------------- */
+
+/* (Phoenix leaves room at its bottom for its own user panel, drawn over
+   it: ours is under it) */
+#channels {
+	padding-bottom: 0;
+	/* (room for the unread pills left of the rows, off the border) */
+	padding-left: 4px;
+}
+
+/* rows: flat, grey, lighter when hovered */
+#ch-wrap {
+	color: var(--text-4);
+}
+
+#ch-wrap:hover {
+	background-color: var(--hover);
+	color: var(--text-3);
+}
+
+#cat-item {
+	color: var(--text-5);
+}
+
+/* ---- inputs: flat, a border and nothing inside it ---------------------- */
+
+/* the message box: Phoenix's two filled layers (the outer one 1px larger,
+   its edge) take the panel's background, so the panel's border is the
+   only frame */
+:has(> #composer-scroller),
+:has(> * > #composer-scroller) {
+	background-color: var(--bg-4);
+}
+
+/* search fields: the box around the field gets the border, the field
+   itself no fill of its own */
+:has(> * > #rich-text-menu):not(#composer-field),
+#find-conversation {
+	background-color: var(--bg-4);
+	border: var(--border-thickness) solid var(--border);
+}
+
+#rich-text-menu {
+	background-color: var(--bg-4);
+}
+
+/* ---- text: system24's greys (Phoenix lays the text out in them) -------- */
+
+#find-conversation,
+#dm-top-item,
+#dm-list-box #dm-header,
+#dm-wrap,
+#friends-list,
+#friends-active-now-list {
+	color: var(--text-4);
+}
+
+#dm-top-item:hover,
+#dm-wrap:hover,
+#friends-header-children {
+	color: var(--text-3);
+}
+
+#friend-row-name,
+#active-now-name {
+	color: var(--text-2);
+}
+
+/* no profile art in the user panel */
+#account-plate {
+	display: none;
+}

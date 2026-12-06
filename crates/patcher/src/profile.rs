@@ -44,8 +44,12 @@ pub fn support_dir() -> PathBuf {
 
 	config.join("BetterDiscord Phoenix")
 }
+/// Where patched clones go (`BD_CLONES_DIR` overrides it, for patching a
+/// second copy while an instance runs from the usual one).
 pub fn clones_dir() -> PathBuf {
-	support_dir().join("app")
+	std::env::var_os("BD_CLONES_DIR")
+		.map(PathBuf::from)
+		.unwrap_or_else(|| support_dir().join("app"))
 }
 pub fn data_dir() -> PathBuf {
 	support_dir().join("data")

@@ -25,7 +25,8 @@
 
 use crate::element::{ElementKind, IdPart, Identity, child_key};
 use crate::owned::{NodeData, OwnedTree};
-use std::collections::HashMap;
+/// (FxHash: these maps are rebuilt every frame; SipHash showed up in profiles)
+type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordKind {
@@ -149,8 +150,8 @@ impl LiveTree {
 	pub fn new(root_key: u64) -> Self {
 		LiveTree {
 			root: empty(root_key),
-			index: HashMap::new(),
-			by_id: HashMap::new(),
+			index: HashMap::default(),
+			by_id: HashMap::default(),
 			stats: Stats::default(),
 			lost: vec![],
 			revision: next_revision(),
@@ -196,11 +197,11 @@ impl LiveTree {
 		// used is copied
 		let (mut tops, mut under) = (tops, under);
 		if tops.iter().chain(under.iter().flat_map(|u| &u.1)).any(has_placeholder) {
-			let mut by_scope = HashMap::new();
+			let mut by_scope = HashMap::default();
 			index_scopes(&self.root, &mut by_scope);
 			let mut by_view = vec![];
 			index_drawn_views(&self.root, &mut by_view);
-			let mut by_bounds = HashMap::new();
+			let mut by_bounds = HashMap::default();
 			index_drawn_boxes(&self.root, None, &mut by_bounds);
 			let refs = Prev {
 				by_scope,
@@ -232,9 +233,9 @@ impl LiveTree {
 		if rebuild && self.len() >= 20 {
 			let new: usize = tops.iter().map(count).sum();
 			if new < self.len() {
-				let mut known = std::collections::HashSet::new();
+				let mut known = rustc_hash::FxHashSet::default();
 				signatures(&self.root, &mut known);
-				let mut fresh = std::collections::HashSet::new();
+				let mut fresh = rustc_hash::FxHashSet::default();
 				for t in &tops {
 					signatures(t, &mut fresh);
 				}
@@ -476,18 +477,17 @@ impl LiveTree {
 	}
 
 	fn reindex(&mut self) {
-		let mut v = vec![];
-		index_into(&self.root, vec![], &mut v);
-		self.index.clear();
-		self.by_id.clear();
-		for (n_slot, ids, path) in v {
-			if n_slot != 0 {
-				self.index.insert(n_slot, path.clone());
+		let (index, by_id) = (&mut self.index, &mut self.by_id);
+		index.clear();
+		by_id.clear();
+		walk_paths(&self.root, &mut vec![], &mut |n, path| {
+			if n.slot != 0 {
+				index.insert(n.slot, path.to_vec());
 			}
-			if !ids.is_empty() {
-				self.by_id.insert(ids, path);
+			if !n.identity.id_path.is_empty() {
+				by_id.insert(n.identity.id_path.clone(), path.to_vec());
 			}
-		}
+		});
 	}
 
 	/// The tree as an [`OwnedTree`] for selector matching, with each node's
@@ -503,6 +503,7 @@ impl LiveTree {
 			}
 		}
 		add(&mut t, None, &self.root);
+		id_prefix_classes(&self.root, &mut t, &mut 0);
 		t
 	}
 }
@@ -555,14 +556,77 @@ fn count(n: &Node) -> usize {
 	1 + n.children.iter().map(count).sum::<usize>()
 }
 
-fn index_into(n: &Node, path: Vec<u32>, out: &mut Vec<(usize, Vec<IdPart>, Vec<u32>)>) {
+/// What a subtree's element ids have in common, for [`id_prefix_classes`].
+struct IdsBelow {
+	/// hyphen segments every id below shares (from the first one seen)
+	common: Vec<String>,
+	/// a second, different id was seen
+	several: bool,
+	first: String,
+}
+
+/// Classes from the ids Discord gives elements: a node that is the closest
+/// common ancestor of two or more different ids sharing their first two or
+/// more hyphen segments gets that prefix as a class. The box around
+/// `#activity-feedback-help` and `#activity-feedback-back` becomes
+/// `.activity-feedback`. Read at runtime from names Phoenix needs to work,
+/// so it holds on stripped builds (decision 2026-12-05). `next` walks
+/// `tree`'s nodes in the order `to_owned_tree` added them.
+fn id_prefix_classes(n: &Node, tree: &mut OwnedTree, next: &mut usize) -> Option<IdsBelow> {
+	let me = *next;
+	*next += 1;
+	let mut acc: Option<IdsBelow> = None;
+	let mut sources = 0;
+	let merge = |acc: &mut Option<IdsBelow>, b: IdsBelow| match acc {
+		None => *acc = Some(b),
+		Some(a) => {
+			if b.several || b.first != a.first {
+				a.several = true;
+			}
+			let k = a.common.iter().zip(&b.common).take_while(|(x, y)| x == y).count();
+			a.common.truncate(k);
+		}
+	};
+	if let Some(name) = n.identity.own_id().and_then(IdPart::name) {
+		sources += 1;
+		let b = IdsBelow {
+			common: name.split('-').map(str::to_owned).collect(),
+			several: false,
+			first: name.to_owned(),
+		};
+		merge(&mut acc, b);
+	}
+	for c in &n.children {
+		if let Some(b) = id_prefix_classes(c, tree, next) {
+			sources += 1;
+			merge(&mut acc, b);
+		}
+	}
+	if let Some(a) = &acc
+		&& a.several
+		&& sources >= 2
+		&& a.common.len() >= 2
+		&& a.common.iter().all(|s| !s.is_empty())
+	{
+		let class = a.common.join("-");
+		let d = &mut tree.nodes[me];
+		if !d.classes.contains(&class) {
+			d.classes.push(class);
+		}
+	}
+	acc
+}
+
+/// Every node below `n` with its path (child indices from `n`), depth
+/// first, parents before children. One path buffer for the whole walk.
+fn walk_paths(n: &Node, path: &mut Vec<u32>, f: &mut impl FnMut(&Node, &[u32])) {
 	if !path.is_empty() {
-		out.push((n.slot, n.identity.id_path.clone(), path.clone()));
+		f(n, path);
 	}
 	for (i, c) in n.children.iter().enumerate() {
-		let mut p = path.clone();
-		p.push(i as u32);
-		index_into(c, p, out);
+		path.push(i as u32);
+		walk_paths(c, path, f);
+		path.pop();
 	}
 }
 
@@ -613,9 +677,9 @@ fn inherit_names(new: &mut Node, old: &Node) {
 }
 
 /// What each node is, apart from where: kind, id path and names.
-fn signatures(n: &Node, out: &mut std::collections::HashSet<u64>) {
+fn signatures(n: &Node, out: &mut rustc_hash::FxHashSet<u64>) {
 	use std::hash::{Hash, Hasher};
-	let mut h = std::collections::hash_map::DefaultHasher::new();
+	let mut h = rustc_hash::FxHasher::default();
 	n.identity.kind.hash(&mut h);
 	n.identity.id_path.hash(&mut h);
 	n.identity.views.hash(&mut h);
@@ -701,35 +765,61 @@ fn at_path_mut<'a>(n: &'a mut Node, path: &[u32]) -> Option<&'a mut Node> {
 /// proper prefix of theirs (GPUI's id paths are exact ancestry; the frame
 /// nesting misses elements BD doesn't hook).
 fn reparent_by_id_prefix(root: &mut Node) {
+	// One index per round, not per move: every top that can move to a parent
+	// in a top that isn't moving this round moves together. A round whose
+	// moves all land in moving tops moves just the first, as one move at a
+	// time always did (then the next round sees where it went).
 	loop {
-		// (top index, path of new parent)
-		let mut by_id: HashMap<Vec<IdPart>, Vec<u32>> = HashMap::new();
-		let mut v = vec![];
-		index_into(root, vec![], &mut v);
-		for (_, ids, path) in v {
-			if !ids.is_empty() {
-				by_id.entry(ids).or_insert(path);
+		let mut by_id: HashMap<Vec<IdPart>, Vec<u32>> = HashMap::default();
+		walk_paths(root, &mut vec![], &mut |n, path| {
+			let ids = &n.identity.id_path;
+			if !ids.is_empty() && !by_id.contains_key(ids) {
+				by_id.insert(ids.clone(), path.to_vec());
 			}
-		}
-		let mv = root.children.iter().enumerate().find_map(|(i, t)| {
-			let ids = &t.identity.id_path;
-			(1..ids.len())
-				.rev()
-				.find_map(|k| by_id.get(&ids[..k]))
-				.filter(|p| p.first() != Some(&(i as u32)))
-				.map(|p| (i, p.clone()))
 		});
-		let Some((i, mut parent)) = mv else { break };
-		let t = root.children.remove(i);
-		if parent[0] > i as u32 {
-			parent[0] -= 1;
+		let moves: Vec<(usize, Vec<u32>)> = root
+			.children
+			.iter()
+			.enumerate()
+			.filter_map(|(i, t)| {
+				let ids = &t.identity.id_path;
+				(1..ids.len())
+					.rev()
+					.find_map(|k| by_id.get(&ids[..k]))
+					.filter(|p| p.first() != Some(&(i as u32)))
+					.map(|p| (i, p.clone()))
+			})
+			.collect();
+		if moves.is_empty() {
+			break;
 		}
-		match at_path_mut(root, &parent) {
-			Some(p) => p.children.push(t),
-			None => {
-				root.children.insert(i, t);
-				break;
+		let moving: std::collections::HashSet<u32> = moves.iter().map(|m| m.0 as u32).collect();
+		let mut batch: Vec<(usize, Vec<u32>)> = moves.iter().filter(|(_, p)| !moving.contains(&p[0])).cloned().collect();
+		if batch.is_empty() {
+			batch = vec![moves[0].clone()];
+		}
+		// take the moving tops out (last first, so indices hold), then
+		// shift each target's top index past the ones taken out before it
+		let removed: Vec<u32> = batch.iter().map(|m| m.0 as u32).collect();
+		let mut taken: Vec<(usize, Node)> = vec![];
+		for &(i, _) in batch.iter().rev() {
+			taken.push((i, root.children.remove(i)));
+		}
+		taken.reverse();
+		let mut stuck = false;
+		for ((i, t), (_, mut parent)) in taken.into_iter().zip(batch) {
+			let _ = i;
+			parent[0] -= removed.iter().filter(|&&r| r < parent[0]).count() as u32;
+			match at_path_mut(root, &parent) {
+				Some(p) => p.children.push(t),
+				None => {
+					root.children.push(t);
+					stuck = true;
+				}
 			}
+		}
+		if stuck {
+			break;
 		}
 	}
 }
@@ -849,7 +939,7 @@ fn graft(n: &mut Node, prev: &Prev<'_>) {
 
 /// Recompute children's keys under `n.key` (same rule as [`forest`]).
 fn rekey_children(n: &mut Node) {
-	let mut ord: HashMap<ElementKind, u32> = HashMap::new();
+	let mut ord: HashMap<ElementKind, u32> = HashMap::default();
 	for c in &mut n.children {
 		let own = c.identity.own_id().filter(|p| !matches!(p, IdPart::Other(_))).cloned();
 		let o = if own.is_some() { 0 } else { next(&mut ord, c.identity.kind) };
@@ -889,7 +979,7 @@ pub fn regroup(recs: Vec<Record>, nodes: &[LayoutNode], el_node: &[Option<u64>])
 	if nodes.is_empty() {
 		return recs;
 	}
-	let mut parent_of: HashMap<u64, u64> = HashMap::new();
+	let mut parent_of: HashMap<u64, u64> = HashMap::default();
 	for n in nodes {
 		for &c in &n.children {
 			parent_of.insert(c, n.id);
@@ -898,8 +988,8 @@ pub fn regroup(recs: Vec<Record>, nodes: &[LayoutNode], el_node: &[Option<u64>])
 	// records sharing a layout node are a chain of wrappers around one
 	// element (view → DocScope → div): the outermost is what moves, the
 	// innermost is what the node's children go into
-	let mut node_rec: HashMap<u64, u32> = HashMap::new();
-	let mut node_inner: HashMap<u64, u32> = HashMap::new();
+	let mut node_rec: HashMap<u64, u32> = HashMap::default();
+	let mut node_inner: HashMap<u64, u32> = HashMap::default();
 	for (i, n) in el_node.iter().enumerate() {
 		if let Some(n) = n {
 			node_rec.entry(*n).or_insert(i as u32);
@@ -907,7 +997,7 @@ pub fn regroup(recs: Vec<Record>, nodes: &[LayoutNode], el_node: &[Option<u64>])
 		}
 	}
 	let mut recs = recs;
-	let mut boxes: HashMap<u64, u32> = HashMap::new();
+	let mut boxes: HashMap<u64, u32> = HashMap::default();
 	let n_el = recs.len();
 	for i in 0..n_el {
 		let Some(Some(mut node)) = el_node.get(i).copied() else { continue };
@@ -1060,8 +1150,8 @@ fn forest_split(recs: &[Record], root_key: u64, known: &dyn Fn(usize) -> Option<
 	let mut out = vec![];
 	let mut cx = Level {
 		parent_key: root_key,
-		ordinals: HashMap::new(),
-		view_ordinals: HashMap::new(),
+		ordinals: HashMap::default(),
+		view_ordinals: HashMap::default(),
 	};
 	collect(recs, &kids, &tops, &mut cx, &mut Carry::default(), None, &mut out);
 	let mut groups = vec![];
@@ -1069,8 +1159,8 @@ fn forest_split(recs: &[Record], root_key: u64, known: &dyn Fn(usize) -> Option<
 		let mut sub = vec![];
 		let mut cx = Level {
 			parent_key: key,
-			ordinals: HashMap::new(),
-			view_ordinals: HashMap::new(),
+			ordinals: HashMap::default(),
+			view_ordinals: HashMap::default(),
 		};
 		collect(recs, &kids, &list, &mut cx, &mut Carry::default(), None, &mut sub);
 		groups.push((s, sub));
@@ -1194,8 +1284,8 @@ fn collect<'a>(recs: &'a [Record], kids: &[Vec<u32>], list: &[u32], cx: &mut Lev
 				let mut sub = vec![];
 				let mut level = Level {
 					parent_key: key,
-					ordinals: HashMap::new(),
-					view_ordinals: HashMap::new(),
+					ordinals: HashMap::default(),
+					view_ordinals: HashMap::default(),
 				};
 				collect(recs, kids, &kids[i as usize], &mut level, &mut Carry::default(), None, &mut sub);
 				drop_stray_text(&mut sub, r.bounds);
@@ -1285,8 +1375,8 @@ fn collect<'a>(recs: &'a [Record], kids: &[Vec<u32>], list: &[u32], cx: &mut Lev
 				let mut sub = vec![];
 				let mut level = Level {
 					parent_key: key,
-					ordinals: HashMap::new(),
-					view_ordinals: HashMap::new(),
+					ordinals: HashMap::default(),
+					view_ordinals: HashMap::default(),
 				};
 				collect(recs, kids, &kids[i as usize], &mut level, &mut Carry::default(), None, &mut sub);
 				// containers whose prepaint BD doesn't see (inlined into

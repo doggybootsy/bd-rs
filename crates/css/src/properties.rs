@@ -64,6 +64,8 @@ props! {
 	// (not inherited in CSS, but a decoration is drawn through the text of
 	// everything inside: the same here)
 	TextDecorationLine = "text-decoration-line", inherited;
+	// generated content of `::before` / `::after`
+	Content = "content";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +96,8 @@ pub enum Value {
 	Number(f32),
 	Shadows(Vec<Shadow>),
 	FontFamily(Vec<String>),
+	/// `content: "a" "b"`: the strings, joined
+	Text(String),
 	Global(Global),
 }
 
@@ -476,7 +480,25 @@ fn single(id: P, i: &mut Parser) -> PResult<Value> {
 		}
 		P::TextAlign => kw(i, &["left", "right", "center", "justify", "start", "end"]),
 		P::TextDecorationLine => kw(i, &["none", "underline", "line-through", "overline"]),
+		P::Content => content(i),
 	}
+}
+
+/// `none` | `normal` | one or more strings (joined, as CSS does).
+fn content(i: &mut Parser) -> PResult<Value> {
+	if i.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+		return Ok(Value::None);
+	}
+	if i.try_parse(|i| i.expect_ident_matching("normal")).is_ok() {
+		return Ok(Value::Normal);
+	}
+	let mut out = String::new();
+	let mut any = false;
+	while let Ok(s) = i.try_parse(|i| i.expect_string().map(|s| s.as_ref().to_owned())) {
+		out.push_str(&s);
+		any = true;
+	}
+	if any { Ok(Value::Text(out)) } else { Err(()) }
 }
 
 fn shorthand(name: &str, i: &mut Parser) -> Result<Out, ParseFail> {

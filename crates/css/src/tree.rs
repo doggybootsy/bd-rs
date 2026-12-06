@@ -149,8 +149,10 @@ impl<N: StyleNode> selectors::Element for El<N> {
 			PseudoClass::View(v) => self.0.in_view(v.as_str()),
 		}
 	}
-	fn match_pseudo_element(&self, pe: &crate::selector::PseudoElement, _context: &mut MatchingContext<BdImpl>) -> bool {
-		match *pe {}
+	// (a `::before`/`::after` rule matches its element only through
+	// `StyleEngine::compute_pseudo`, which consumes the pseudo-element first)
+	fn match_pseudo_element(&self, _pe: &crate::selector::PseudoElement, _context: &mut MatchingContext<BdImpl>) -> bool {
+		false
 	}
 	fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
 	fn is_link(&self) -> bool {

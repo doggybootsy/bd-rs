@@ -123,13 +123,16 @@ impl ElementKind {
 /// One part of a GPUI `ElementId` (the variants that carry names or
 /// numbers; the rest only matter for uniqueness).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// Names are shared (`Arc<str>`): an element's whole id path is read and
+/// copied on every frame, and the same few thousand names repeat.
 pub enum IdPart {
-	Name(String),
+	Name(std::sync::Arc<str>),
 	Integer(u64),
-	NamedInteger(String, u64),
+	NamedInteger(std::sync::Arc<str>, u64),
 	/// `View`, `FocusHandle`, `Uuid`, `Path`, `CodeLocation`, …: no stable
 	/// name; the label is the variant for the inspector.
-	Other(String),
+	Other(std::sync::Arc<str>),
 }
 
 impl IdPart {
@@ -211,26 +214,25 @@ impl Identity {
 		if let Some(p) = self.gpui_path() {
 			set_attr(n, "gpui-path", p);
 		}
+		// Classes only for views, short name only (decision 2026-12-05): a
+		// view's type name is read from Phoenix at runtime, so it survives
+		// stripped builds. Components and Phoenix's own element types are
+		// named from symbols only, and module/crate segments move between
+		// builds: those stay attributes, for debugging, not a theme API.
 		for v in self.views.iter().rev().filter_map(|v| crate::naming::view_names_cached(v)) {
-			for c in v.classes() {
-				push_class(n, c);
+			if !v.short.is_empty() {
+				push_class(n, v.short.clone());
 			}
 			if n.attr("view").is_none() {
 				set_attr(n, "view", v.view.clone());
 			}
 		}
 		for c in self.components.iter().rev().filter_map(|c| crate::naming::view_names_cached(c)) {
-			for cl in c.classes() {
-				push_class(n, cl);
-			}
 			if n.attr("component").is_none() {
 				set_attr(n, "component", c.view.clone());
 			}
 		}
 		for e in self.elements.iter().rev().filter_map(|e| crate::naming::view_names_cached(e)) {
-			for cl in e.classes() {
-				push_class(n, cl);
-			}
 			if n.attr("element").is_none() {
 				set_attr(n, "element", e.view.clone());
 			}

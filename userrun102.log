@@ -1,0 +1,223 @@
+   Compiling runtime-desktop v0.1.0 (/Users/doggy/bd-rs/crates/runtime-desktop)
+    Finished `release` profile [optimized + debuginfo] target(s) in 4.04s
+[2m2026-12-06T13:31:42.413285Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m patching [3mfrom[0m[2m=[0m/Users/doggy/bd-rs/phoenix-builds/2498.app [3mto[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/app/2498/BetterDiscord.app [3mbuild[0m[2m=[0m"2498"
+[2m2026-12-06T13:31:43.831369Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced 2026-11-phoenix-app-access [3moffset[0m[2m=[0m125804920 [3maddress[0m[2m=[0m0x1077fa178
+[2m2026-12-06T13:31:48.117360Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced open [3mgate[0m[2m=[0m"developer" [3maddress[0m[2m=[0m0x107e098f4
+[2m2026-12-06T13:31:48.117400Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced open [3mgate[0m[2m=[0m"staff or staging" [3maddress[0m[2m=[0m0x107e0d4a8
+[2m2026-12-06T13:31:48.117409Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced open [3mgate[0m[2m=[0m"settings search: staff (desktop)" [3maddress[0m[2m=[0m0x100a27ba8
+[2m2026-12-06T13:31:48.117422Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced open [3mgate[0m[2m=[0m"settings search: staff" [3maddress[0m[2m=[0m0x1062c7f34
+[2m2026-12-06T13:31:48.117430Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced open [3mgate[0m[2m=[0m"settings search: developer" [3maddress[0m[2m=[0m0x1062c7f3c
+[2m2026-12-06T13:31:48.117436Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced open [3mgate[0m[2m=[0m"settings predicate bypass" [3maddress[0m[2m=[0m0x10589237c
+[2m2026-12-06T13:31:48.117442Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m forced open [3mgate[0m[2m=[0m"krisp host check" [3maddress[0m[2m=[0m0x10540c7ac
+[2m2026-12-06T13:31:48.118643Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m function names for this build [3mfrom[0m[2m=[0m/Users/doggy/bd-rs/phoenix-symbols/2498.symbols
+[2m2026-12-06T13:31:54.607656Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m hook plan [3mtargets[0m[2m=[0m612 [3mms[0m[2m=[0m5188
+[2m2026-12-06T13:31:54.708352Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m hook sites baked [3mplanned[0m[2m=[0m612 [3mbaked[0m[2m=[0m612 [3mskipped[0m[2m=[0m0
+[2m2026-12-06T13:31:55.027395Z[0m [32m INFO[0m [2mpatcher[0m[2m:[0m patched [3mpath[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/app/2498/BetterDiscord.app
+[2m2026-12-06T13:31:56.599770Z[0m [32m INFO[0m [2mbd[0m[2m:[0m BetterDiscord runtime loaded [3mversion[0m[2m=[0m"0.1.0" [3mpid[0m[2m=[0m3481
+[2m2026-12-06T13:31:56.804124Z[0m [32m INFO[0m [2mbd::views[0m[2m:[0m view tracking: discovering Drawable<AnyView>::prepaint [3mcandidates[0m[2m=[0m["0x100e7f830"] [3minstalled[0m[2m=[0m1
+[2m2026-12-06T13:31:58.440211Z[0m [32m INFO[0m [2mbd::elements[0m[2m:[0m 181 hooks; 93 more element types (138 hooks, 1 skipped); tracking on; unresolved: symbol not found: <gpui::elements::surface::Surface as gpui::element::Element>::request_layout [3mms[0m[2m=[0m1636
+[2m2026-12-06T13:31:58.466417Z[0m [32m INFO[0m [2mbd::elements[0m[2m:[0m 429 render hooks (227 components, 202 views; 0 too small to hook, 0 failed) in 26 ms
+[2m2026-12-06T13:31:58.466752Z[0m [32m INFO[0m [2mbd::css[0m[2m:[0m custom.css applied [3mpath[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/custom.css [3mbytes[0m[2m=[0m329 [3merrors[0m[2m=[0m0
+[2m2026-12-06T13:31:58.469130Z[0m [32m INFO[0m [2mbd::scan[0m[2m:[0m main image [3mpath[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/app/2498/BetterDiscord.app/Contents/MacOS/Discord [3mfunctions[0m[2m=[0m1244689
+[2m2026-12-06T13:31:58.501838Z[0m [32m INFO[0m [2mbd::scan[0m[2m:[0m frame anchor candidates (unslid) [3mms[0m[2m=[0m32 [3mcandidates[0m[2m=[0m["0x10046e150"]
+[2m2026-12-06T13:31:58.501875Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m frame probe installed [3mat[0m[2m=[0m"0x10046e150"
+[2m2026-12-06T13:31:58.501884Z[0m [32m INFO[0m [2mbd::hook[0m[2m:[0m hooks installed [3mbaked[0m[2m=[0m612 [3mruntime[0m[2m=[0m0
+[2m2026-12-06T13:31:58.518763Z[0m [32m INFO[0m [2mbd[0m[2m:[0m macOS runtime initialised [3mms[0m[2m=[0m1916
+[2m2026-12-06T13:31:58.519068Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m GPUIView registered [3mn[0m[2m=[0m39 [3mselectors[0m[2m=[0m["characterIndexForPoint:", "_opaqueRectForWindowMoveWhenInTitlebar", "acceptsFirstMouse:", "doCommandBySelector:", "viewDidChangeEffectiveAppearance", "attributedSubstringForProposedRange:actualRange:", "unmarkText", "setMarkedText:selectedRange:replacementRange:", "insertText:replacementRange:", "firstRectForCharacterRange:actualRange:", "selectedRange", "markedRange", "hasMarkedText", "validAttributesForMarkedText", "displayLayer:", "setFrameSize:", "viewDidChangeBackingProperties", "makeBackingLayer", "flagsChanged:", "swipeWithEvent:", "scrollWheel:", "otherMouseDragged:", "rightMouseDragged:", "mouseDragged:", "magnifyWithEvent:", "mouseExited:", "pressureChangeWithEvent:", "resetCursorRects", "mouseMoved:", "otherMouseUp:", "otherMouseDown:", "rightMouseUp:", "rightMouseDown:", "mouseUp:", "mouseDown:", "keyUp:", "keyDown:", "performKeyEquivalent:", "dealloc"]
+[2m2026-12-06T13:31:58.527724Z[0m [32m INFO[0m [2mbd[0m[2m:[0m BetterDiscord runtime loaded [3mversion[0m[2m=[0m"0.1.0" [3mpid[0m[2m=[0m3481
+[2m2026-12-06T13:31:58.578515Z[0m [32m INFO[0m [2mbd::views[0m[2m:[0m view tracking: discovering Drawable<AnyView>::prepaint [3mcandidates[0m[2m=[0m["0x100e7f830"] [3minstalled[0m[2m=[0m1
+[2m2026-12-06T13:32:00.212494Z[0m [32m INFO[0m [2mbd::elements[0m[2m:[0m 181 hooks; 93 more element types (138 hooks, 1 skipped); tracking on; unresolved: symbol not found: <gpui::elements::surface::Surface as gpui::element::Element>::request_layout [3mms[0m[2m=[0m1633
+[2m2026-12-06T13:32:00.239053Z[0m [32m INFO[0m [2mbd::elements[0m[2m:[0m 429 render hooks (227 components, 202 views; 0 too small to hook, 0 failed) in 26 ms
+[2m2026-12-06T13:32:00.239398Z[0m [32m INFO[0m [2mbd::css[0m[2m:[0m custom.css applied [3mpath[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/custom.css [3mbytes[0m[2m=[0m329 [3merrors[0m[2m=[0m0
+[2m2026-12-06T13:32:00.242039Z[0m [32m INFO[0m [2mbd::scan[0m[2m:[0m main image [3mpath[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/app/2498/BetterDiscord.app/Contents/MacOS/Discord [3mfunctions[0m[2m=[0m1244689
+[2m2026-12-06T13:32:00.268848Z[0m [32m INFO[0m [2mbd::scan[0m[2m:[0m frame anchor candidates (unslid) [3mms[0m[2m=[0m26 [3mcandidates[0m[2m=[0m["0x10046e150"]
+[2m2026-12-06T13:32:00.268889Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m frame probe installed [3mat[0m[2m=[0m"0x10046e150"
+[2m2026-12-06T13:32:00.269026Z[0m [32m INFO[0m [2mbd::hook[0m[2m:[0m hooks installed [3mbaked[0m[2m=[0m612 [3mruntime[0m[2m=[0m0
+[2m2026-12-06T13:32:00.291348Z[0m [32m INFO[0m [2mbd[0m[2m:[0m macOS runtime initialised [3mms[0m[2m=[0m1763
+[2m2026-12-06T13:32:00.291637Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m GPUIView registered [3mn[0m[2m=[0m39 [3mselectors[0m[2m=[0m["characterIndexForPoint:", "_opaqueRectForWindowMoveWhenInTitlebar", "acceptsFirstMouse:", "doCommandBySelector:", "viewDidChangeEffectiveAppearance", "attributedSubstringForProposedRange:actualRange:", "unmarkText", "setMarkedText:selectedRange:replacementRange:", "insertText:replacementRange:", "firstRectForCharacterRange:actualRange:", "selectedRange", "markedRange", "hasMarkedText", "validAttributesForMarkedText", "displayLayer:", "setFrameSize:", "viewDidChangeBackingProperties", "makeBackingLayer", "flagsChanged:", "swipeWithEvent:", "scrollWheel:", "otherMouseDragged:", "rightMouseDragged:", "mouseDragged:", "magnifyWithEvent:", "mouseExited:", "pressureChangeWithEvent:", "resetCursorRects", "mouseMoved:", "otherMouseUp:", "otherMouseDown:", "rightMouseUp:", "rightMouseDown:", "mouseUp:", "mouseDown:", "keyUp:", "keyDown:", "performKeyEquivalent:", "dealloc"]
+2026-12-06T13:32:00.292900Z  INFO main discord_desktop::logging: session start pid=3481 version=0.1.0 build=d033504b916cde7111f25a0809687963bb4fc3b6 file=~/Library/Application Support/BetterDiscord Phoenix/data/logs/discord-desktop.log slot=0 format=json filter=warn,discord_desktop=info,libdiscord=info,crash=info,startup=info,golive_diag=info,rtc_congestion::capacity_drop=info,media_engine::dave=info,dave=info,video_render::fence_wait=info,system_video_coding::import=info,system_video_coding::threaded=info,gpui_windows::keyed_mutex=info,nvidia_media_encoding::cuda_input=info,pipe_prio=info,media_engine::cameras=info,payment_overlay=info,libdiscord_endpoints=info,oop_media=info,cef_check=info,media_engine::rx_packet=info,perf=info,display_pacing=info,media::resize=info timings=off
+2026-12-06T13:32:00.292933Z  INFO main startup: build app=discord-desktop version=0.1.0 release_version=0.1.0-dev.20261202182935.gd033504 update_channel=release/phoenix_desktop sha=d033504b916cde7111f25a0809687963bb4fc3b6 dirty=false commit_time=1796236175 profile=release debug_assertions=false target_triple=aarch64-apple-darwin arch=aarch64 core_version=0.1.0 client_build_number=678271 native_build_number=2498
+2026-12-06T13:32:00.292944Z  INFO main startup: os os=macos version=26.6 build=25G72 kernel=25.6.0 process_arch=aarch64 translated=false
+2026-12-06T13:32:00.293298Z  INFO main startup: startup step step=logging ms=1 mark=step utc=2026-12-06T13:32:00.293Z uptime_ms=5266 cpu_ms=3721
+2026-12-06T13:32:00.293309Z  INFO main discord_desktop_voice::voice::engine: voice engine: PhoenixMediaEngine (rust, linked), the only engine
+2026-12-06T13:32:00.293316Z  INFO main startup: endpoints stack=production api_host=discord.com gateway_host=gateway.discord.gg remote_auth_host=remote-auth-gateway.discord.gg
+2026-12-06T13:32:00.293551Z  INFO main startup: startup step step=core runtime ms=1 mark=step utc=2026-12-06T13:32:00.293Z uptime_ms=5266 cpu_ms=3721
+2026-12-06T13:32:00.303216Z  INFO main perf: previous run reason=unclean continued=false reported=false ran_s=125 highest_memory_kb=175442 highest_memory_uptime_s=125 last_memory_kb=175442 last_memory_uptime_s=125 memory_warnings=0 critical_memory_warnings=0
+2026-12-06T13:32:00.304503Z  INFO libdiscord startup: startup milestone milestone=main_init utc=2026-12-06T13:32:00.304Z uptime_ms=5277 cpu_ms=3725
+[2m2026-12-06T13:32:00.306204Z[0m [33m WARN[0m [2mbd::keychain[0m[2m:[0m keychain shim ACTIVE (plaintext dev store) [3mpath[0m[2m=[0m/Users/doggy/bd-rs/.dev/keychain.json [3mitems[0m[2m=[0m1
+[2m2026-12-06T13:32:00.306397Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemAdd -> ok [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage
+[2m2026-12-06T13:32:00.306409Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemDelete [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mdeleted[0m[2m=[0m1
+[2m2026-12-06T13:32:00.306556Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemUpdate [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mupdated[0m[2m=[0m0
+[2m2026-12-06T13:32:00.306658Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemAdd -> ok [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage
+[2m2026-12-06T13:32:00.306668Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mhits[0m[2m=[0m1
+[2m2026-12-06T13:32:00.306680Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemDelete [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mdeleted[0m[2m=[0m1
+[2m2026-12-06T13:32:00.306864Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mhits[0m[2m=[0m1
+[2m2026-12-06T13:32:00.307009Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mhits[0m[2m=[0m1
+2026-12-06T13:32:00.304530Z  INFO libdiscord perf: previous run's frames total_frame_count=4674 jank_frame_count=4 jank_percent=0.1 hang_count=0
+2026-12-06T13:32:00.306513Z  INFO libdiscord libdiscord_store::apple_keychain: secrets: macOS keychain data_protection=true entitled=false probe=Some(true)
+2026-12-06T13:32:00.306522Z  INFO libdiscord libdiscord_store::secret_policy: secrets: macOS keychain data_protection=true keychain=primary: data protection, legacy: login
+2026-12-06T13:32:00.307038Z  INFO libdiscord libdiscord_store::secret_layers: secrets: keychain item read outcome=found accounts=6 tokens=6
+2026-12-06T13:32:00.322712Z  INFO libdiscord startup: startup step step=client ms=31 mark=step utc=2026-12-06T13:32:00.322Z uptime_ms=5295 cpu_ms=3737
+2026-12-06T13:32:00.364312Z  INFO libdiscord startup: startup step step=boot: reopened account's client ms=72 mark=step utc=2026-12-06T13:32:00.364Z uptime_ms=5337 cpu_ms=3767
+2026-12-06T13:32:00.364363Z  INFO libdiscord startup: startup step step=boot: session ms=72 mark=step utc=2026-12-06T13:32:00.364Z uptime_ms=5337 cpu_ms=3767
+2026-12-06T13:32:00.364527Z  INFO libdiscord crash: crash reports on
+2026-12-06T13:32:00.365932Z  INFO libdiscord startup: startup step step=boot: crash reports ms=74 mark=step utc=2026-12-06T13:32:00.365Z uptime_ms=5338 cpu_ms=3769
+2026-12-06T13:32:00.372773Z  INFO       main startup: startup step step=event loop ms=81 mark=step utc=2026-12-06T13:32:00.372Z uptime_ms=5345 cpu_ms=3781
+2026-12-06T13:32:00.376723Z  INFO libdiscord client{account=2}: startup: store hydrate steps installed=true total_us=10707 queued_us=26 read_us=10531 hydrator_us=10377 wake_us=42 install_us=83 after_us=25 relationships_us=378 users_us=1650 guilds_us=1777 channels_us=2612 read_states_us=476 account_us=1484 domains_us=1338 selected_us=0 sync_us=647 settle_us=15 users=1948 channels=2161
+2026-12-06T13:32:00.376788Z  INFO libdiscord client{account=2}: startup: startup milestone milestone=store_hydrated utc=2026-12-06T13:32:00.376Z uptime_ms=5349 cpu_ms=3789
+2026-12-06T13:32:00.377206Z  INFO       main startup: startup step step=mana init ms=85 mark=step utc=2026-12-06T13:32:00.377Z uptime_ms=5350 cpu_ms=3790
+2026-12-06T13:32:00.377228Z  INFO       main startup: startup step step=prepare: boot received ms=85 mark=step utc=2026-12-06T13:32:00.377Z uptime_ms=5350 cpu_ms=3790
+2026-12-06T13:32:00.377244Z  INFO       main startup: startup step step=prepare: before ui ms=85 mark=step utc=2026-12-06T13:32:00.377Z uptime_ms=5350 cpu_ms=3790
+2026-12-06T13:32:00.377305Z  INFO       main startup: startup step step=prepare: accounts ms=85 mark=step utc=2026-12-06T13:32:00.377Z uptime_ms=5350 cpu_ms=3791
+2026-12-06T13:32:00.377321Z  INFO       main discord_desktop_platform::appearance: appearance: first frame's theme theme=darker gradient=None follow_system=false
+2026-12-06T13:32:00.377372Z  INFO       main startup: startup step step=prepare: i18n, media ms=85 mark=step utc=2026-12-06T13:32:00.377Z uptime_ms=5350 cpu_ms=3791
+2026-12-06T13:32:00.377489Z  INFO       main discord_desktop::hdr: hdr gate: allow=true setting=full display_hdr=per_window headroom=per_window reason=per_window overrides=saved boost_vrr=false overlay_planes=false
+2026-12-06T13:32:00.377641Z  INFO                 main discord_desktop_platform::keyboard_layout: keyboard layout: changed found=true
+2026-12-06T13:32:00.377640Z  INFO crash-reporter-start crash: crash reports on environment=stable release=[email]033504 took=11
+2026-12-06T13:32:00.378328Z  INFO        network-watch discord_desktop_platform::lifecycle::network: network watch: started last_type=Unknown
+2026-12-06T13:32:00.378989Z  INFO                 main libdiscord_ops_clips::clips: clips: no voice engine yet; the recorder is set up when it starts
+2026-12-06T13:32:00.389072Z  INFO                 main startup: startup step step=prepare: platform ms=97 mark=step utc=2026-12-06T13:32:00.389Z uptime_ms=5362 cpu_ms=3799
+2026-12-06T13:32:00.389198Z  INFO                 main startup: startup step step=prepare: voice ms=97 mark=step utc=2026-12-06T13:32:00.389Z uptime_ms=5362 cpu_ms=3799
+2026-12-06T13:32:00.396040Z  INFO                 main startup: startup step step=prepared ms=104 mark=step utc=2026-12-06T13:32:00.396Z uptime_ms=5369 cpu_ms=3800
+2026-12-06T13:32:00.396273Z  INFO                 main discord_desktop_platform::window_state: window state: initial placement source=client decision=restored saved=Some(SavedWindow { x: 457.0, y: 197.0, width: 1355.0, height: 801.0, maximized: false, minimized: false, display: Some("37d8832a-2d66-02ca-b9f7-8f30a301b230") }) coords=PerDisplay screens=[Screen { id: DisplayId(1), uuid: Some("37d8832a-2d66-02ca-b9f7-8f30a301b230"), bounds: Bounds { origin: Point { x: 0px, y: 0px }, size: Size { 1920px × 1243px } }, work_area: Bounds { origin: Point { x: 0px, y: 38px }, size: Size { 1920px × 1129px } } }] placement=Placement { bounds: Windowed(Bounds { origin: Point { x: 457px, y: 197px }, size: Size { 1355px × 801px } }), display: Some(DisplayId(1)) }
+2026-12-06T13:32:00.401667Z  WARN                 main gpui::rect_cull::effect_pass_culling: rect-cull: adapter "Apple M5" type Metal: real GPU, effect-pass culling off
+[2m2026-12-06T13:32:00.439664Z[0m [32m INFO[0m [2mbd::plugins[0m[2m:[0m loaded [3mplugin[0m[2m=[0mhello [3mversion[0m[2m=[0m0.1.0 [3mfile[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/plugins/hello.wasm
+[2m2026-12-06T13:32:00.439800Z[0m [32m INFO[0m [2mbd::plugin[0m[2m:[0m hello from wasm! launch #681 [3mplugin[0m[2m=[0mhello
+[2m2026-12-06T13:32:00.439810Z[0m [32m INFO[0m [2mbd::plugins[0m[2m:[0m plugins started [3mloaded[0m[2m=[0m1 [3mdir[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/plugins [3mms[0m[2m=[0m1
+[2m2026-12-06T13:32:00.439966Z[0m [32m INFO[0m [2mbd::inspector[0m[2m:[0m inspector server listening [3mport[0m[2m=[0m56248 [3mdiscovery[0m[2m=[0m/Users/doggy/Library/Application Support/BetterDiscord Phoenix/inspector.json
+[2m2026-12-06T13:32:00.440023Z[0m [32m INFO[0m [2mbd::plugin[0m[2m:[0m window appeared: {"id":39440325504} [3mplugin[0m[2m=[0mhello
+[2m2026-12-06T13:32:00.440031Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m attached BetterDiscord badge [3mwindow[0m[2m=[0m0x92ed39b80 [3mhost[0m[2m=[0mNSKVONotifying_NSThemeFrame
+2026-12-06T13:32:00.402876Z  INFO          global-keys discord_desktop_platform::global_keys::mac: global keys: listen-only event tap running
+2026-12-06T13:32:00.414385Z  INFO          global-keys discord_desktop_platform::global_keys::hid: global keys: HID listener running for modifiers and F13 to F24
+2026-12-06T13:32:00.534944Z  INFO ThreadId(34) discord_desktop_platform::os_notifications::mac: notification authorization: [redacted] asking status=1 badge=2 ask=Startup
+2026-12-06T13:32:01.078936Z  INFO                 main discord_desktop::hdr: hdr gate: window=4294967297 allow=true setting=full display_hdr=true headroom=2.0 reason=open
+2026-12-06T13:32:01.079203Z  INFO                 main startup: startup step step=window ms=787 mark=step utc=2026-12-06T13:32:01.079Z uptime_ms=6052 cpu_ms=3874
+2026-12-06T13:32:01.079272Z  INFO                 main startup: startup milestone milestone=window_created utc=2026-12-06T13:32:01.079Z uptime_ms=6052 cpu_ms=3874
+2026-12-06T13:32:01.079693Z  INFO                 main startup: startup step step=attach: app ms=788 mark=step utc=2026-12-06T13:32:01.079Z uptime_ms=6052 cpu_ms=3875
+2026-12-06T13:32:01.079732Z  INFO                 main startup: startup step step=attach: popup windows ms=788 mark=step utc=2026-12-06T13:32:01.079Z uptime_ms=6052 cpu_ms=3875
+2026-12-06T13:32:01.079789Z  INFO                 main startup: startup step step=saved session checked ms=788 mark=step utc=2026-12-06T13:32:01.079Z uptime_ms=6052 cpu_ms=3875
+2026-12-06T13:32:01.081248Z  INFO                 main startup: first screen (home): 789 ms screen=home mark=first_screen utc=2026-12-06T13:32:01.081Z uptime_ms=6054 cpu_ms=3877
+2026-12-06T13:32:01.081296Z  INFO                 main startup: startup milestone milestone=first_screen utc=2026-12-06T13:32:01.081Z uptime_ms=6054 cpu_ms=3877
+2026-12-06T13:32:01.081656Z  INFO                 main discord_desktop::platform::game_mode: game mode account=2 mode=GameMode { active: false, throttling: false, frame_rate_cap: 0, overlay_frame_rate_cap: 0 } focused=false hovered=true overlay_unlocked=false
+2026-12-06T13:32:01.081698Z  INFO                 main client{account=2}: discord_desktop::platform::lifecycle: lifecycle: focus changed focused=true
+2026-12-06T13:32:01.081799Z  INFO                 main discord_desktop::platform::game_mode: game mode: Discord focused windows=[(WindowId(1v1), true)]
+2026-12-06T13:32:01.081924Z  INFO                 main discord_desktop_workspace::window_visibility: app: client told app visibility account=2 visible=true why=window attached
+2026-12-06T13:32:01.082004Z  INFO                 main discord_desktop_workspace::window_visibility: app: client told app visibility account=2 visible=true why=signed in
+2026-12-06T13:32:01.082393Z  INFO                 main discord_desktop_platform::playback: audio backend: the engine is still starting; sounds are dropped until it runs (PHX-5376) what=StageMusic reason=EngineStarting
+2026-12-06T13:32:01.082509Z  INFO                 main discord_desktop_voice::voice::video_surfaces_mac: video: macOS GPU path on account=2 own_preview=true
+2026-12-06T13:32:01.082550Z  INFO                 main discord_desktop_voice::voice::selfview_mac: video: macOS camera previews on the GPU path account=2
+2026-12-06T13:32:01.082595Z  INFO                 main discord_desktop_voice::voice::video: video: subscribed to the account's frames account=2
+2026-12-06T13:32:01.082752Z  INFO                 main libdiscord::clip_owner: clips: owner changed owner=2
+2026-12-06T13:32:01.083208Z  INFO                 main startup: startup step step=account attached ms=791 mark=step utc=2026-12-06T13:32:01.083Z uptime_ms=6056 cpu_ms=3879
+2026-12-06T13:32:01.083370Z  INFO                 main discord_desktop::windows: root account: signing in in the background
+2026-12-06T13:32:01.083415Z  INFO                 main discord_desktop_workspace::window_visibility: video: account's calls visibility changed account=1 calls_visible=false
+2026-12-06T13:32:01.083458Z  INFO                 main discord_desktop_workspace::window_visibility: app: client told app visibility account=1 visible=false why=to the background
+2026-12-06T13:32:01.083501Z  INFO                 main libdiscord_voice::video_policy: video policy: hidden-app timer started: incoming video and Go Live stop when it expires unless the app is shown timeout_ms=30000 incoming_enabled=true
+2026-12-06T13:32:01.083594Z  INFO                 main libdiscord_ops_voice::voice: voice: app visibility changed visible=false calls=0
+2026-12-06T13:32:01.083663Z  INFO                 main client{account=1}: libdiscord::presence: presence: afk idle=false afk=true cause=background
+2026-12-06T13:32:01.083720Z  INFO                 main discord_desktop_workspace::window_visibility: app: client told app visibility account=1 visible=false why=signed in
+2026-12-06T13:32:01.083906Z  INFO                 main discord_desktop_voice::voice::video_surfaces_mac: video: macOS GPU path on account=1 own_preview=true
+2026-12-06T13:32:01.083943Z  INFO                 main discord_desktop_voice::voice::selfview_mac: video: macOS camera previews on the GPU path account=1
+2026-12-06T13:32:01.083982Z  INFO                 main discord_desktop_voice::voice::video: video: subscribed to the account's frames account=1
+2026-12-06T13:32:01.086358Z  INFO                 main startup: startup step step=finish: accounts ms=794 mark=step utc=2026-12-06T13:32:01.086Z uptime_ms=6059 cpu_ms=3881
+2026-12-06T13:32:01.086445Z  INFO                 main startup: startup step step=finished ms=794 mark=step utc=2026-12-06T13:32:01.086Z uptime_ms=6059 cpu_ms=3881
+2026-12-06T13:32:01.093494Z  INFO                 main startup: first frame ms=801 mark=first_frame utc=2026-12-06T13:32:01.093Z uptime_ms=6066 cpu_ms=3887
+2026-12-06T13:32:01.093583Z  INFO                 main startup: startup milestone milestone=first_frame utc=2026-12-06T13:32:01.093Z uptime_ms=6066 cpu_ms=3887
+2026-12-06T13:32:01.093636Z  INFO                 main startup: startup step step=voice engine start ms=802 mark=step utc=2026-12-06T13:32:01.093Z uptime_ms=6066 cpu_ms=3887
+2026-12-06T13:32:01.124024Z  INFO           libdiscord libdiscord::identity: identity at=identify client=desktop release_channel=stable client_build_number=678271 native_build_number=2498 host_version=0.0.421 os=Mac OS X os_version=25.6.0 canary_bucketing=false
+2026-12-06T13:32:01.126127Z  INFO           libdiscord client{account=2}: startup: startup milestone milestone=gateway_connect utc=2026-12-06T13:32:01.126Z uptime_ms=6099 cpu_ms=3920
+2026-12-06T13:32:01.126193Z  INFO           libdiscord client{account=2}: startup: startup milestone milestone=identify utc=2026-12-06T13:32:01.126Z uptime_ms=6099 cpu_ms=3920
+2026-12-06T13:32:01.126239Z  INFO           libdiscord client{account=2}: startup: startup milestone milestone=gateway_hello utc=2026-12-06T13:32:01.126Z uptime_ms=6099 cpu_ms=3920
+[2m2026-12-06T13:32:01.169132Z[0m [32m INFO[0m [2mbd::plugin[0m[2m:[0m 1 frames in 0.7s [3mplugin[0m[2m=[0mhello
+[2m2026-12-06T13:32:01.169174Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m metal frame probe [3mframes[0m[2m=[0m1
+[2m2026-12-06T13:32:01.203874Z[0m [32m INFO[0m [2mbd::elements[0m[2m:[0m prepaint bounds found [3msource[0m[2m=[0m"*x3" [3msummary[0m[2m=[0ms0-s3 4/964 root 0, *x2 730/964 root 0, *x3 962/964 root 3, *x4 684/964 root 0
+[2m2026-12-06T13:32:01.215700Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mhits[0m[2m=[0m0
+[2m2026-12-06T13:32:01.221233Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mlibdiscord [3mhits[0m[2m=[0m0
+[2m2026-12-06T13:32:01.221259Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mdiscord-desktop-phoenix [3mhits[0m[2m=[0m0
+[2m2026-12-06T13:32:01.253871Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m metal frame probe [3mframes[0m[2m=[0m2
+2026-12-06T13:32:01.131971Z  INFO           libdiscord discord_desktop_platform::rpc_ipc::native: rpc: an account listens on a socket socket=discord-ipc-0
+2026-12-06T13:32:01.132032Z  INFO           libdiscord discord_desktop_platform::rpc_ipc::native: rpc: an account listens on 127.0.0.1 port=6463
+2026-12-06T13:32:01.132225Z  INFO           libdiscord discord_desktop_platform::rpc_ipc::native: rpc: an account listens on a socket socket=discord-ipc-1
+2026-12-06T13:32:01.132250Z  INFO           libdiscord discord_desktop_platform::rpc_ipc::native: rpc: an account listens on 127.0.0.1 port=6464
+2026-12-06T13:32:01.170923Z  INFO    voice-engine-init discord_desktop_voice::voice::engine: voice engine mode media_mode=in_process (not_enrolled)
+2026-12-06T13:32:01.171544Z  INFO    voice-engine-init libdiscord_engine_adapter::rust_engine: Go Live capture backend capture=ScreenCapture::Platform(screencapturekit)
+2026-12-06T13:32:01.179096Z  INFO           libdiscord client{account=2}: libdiscord::presence: presence: sent status=Idle afk=false since_ms=0 deferred=false
+2026-12-06T13:32:01.193516Z  INFO                 main discord_desktop_platform::updater::native: updater on=true phoenix=true
+2026-12-06T13:32:01.195040Z  INFO                 main client{account=2}: discord_desktop::session: gateway: connection state=Connecting { attempt: 1 }
+2026-12-06T13:32:01.195128Z  INFO                 main client{account=2}: discord_desktop::session: gateway: connection state=Identifying
+2026-12-06T13:32:01.195272Z  INFO                 main discord_desktop_clips::clips::glue: clips: auto clip change change=clips owner changed
+2026-12-06T13:32:01.195329Z  INFO                 main libdiscord_ops_clips::clips: clips: no voice engine yet; the recorder is set up when it starts
+2026-12-06T13:32:01.253115Z  INFO                 main discord_desktop::hdr: hdr gate: window=4294967297 allow=true setting=full display_hdr=false headroom=1.0 reason=display_sdr
+2026-12-06T13:32:01.259345Z  INFO           libdiscord startup: store hydrate steps installed=true total_us=133049 queued_us=304 read_us=128638 hydrator_us=128533 wake_us=4027 install_us=66 after_us=14 relationships_us=149 users_us=5030 guilds_us=447 channels_us=1468 read_states_us=282 account_us=45530 domains_us=883 selected_us=73917 sync_us=821 settle_us=6 users=546 channels=543
+[2m2026-12-06T13:32:01.307238Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m metal frame probe [3mframes[0m[2m=[0m4
+[2m2026-12-06T13:32:01.371719Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m metal frame probe [3mframes[0m[2m=[0m8
+2026-12-06T13:32:01.259545Z  INFO           libdiscord libdiscord::identity: identity at=identify client=desktop release_channel=stable client_build_number=678271 native_build_number=2498 host_version=0.0.421 os=Mac OS X os_version=25.6.0 canary_bucketing=false
+2026-12-06T13:32:01.466431Z  INFO ThreadId(39) discord_desktop_platform::badge::imp: app badge: Dock label set label=Some("31") stored=Some("31") authorization=[redacted] authorization_raw=1 badge_setting=enabled badge_setting_raw=2
+2026-12-06T13:32:01.469372Z  INFO                 main discord_desktop_platform::badge: app badge: OS setting disabled=false authorization=[redacted] badge_setting=enabled
+2026-12-06T13:32:01.502588Z  WARN           libdiscord core::runtime: core runtime task poll ran long: other tasks on this worker waited site=external/+desktop_crates+ld_desktop_src/misc/incubator/libdiscord/desktop/discord-desktop-shared/src/bridge.rs:435 spawn_site=external/+desktop_crates+ld_desktop_src/misc/incubator/libdiscord/desktop/discord-desktop-shared/src/bridge.rs:435 poll_ms=187 slow_polls=1 worst_ms=187 work= worst_work= worst_poll_work= thread=libdiscord
+[2m2026-12-06T13:32:01.549227Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m metal frame probe [3mframes[0m[2m=[0m16
+2026-12-06T13:32:01.502664Z  INFO                 main discord_desktop::windows: account: signing in in the background id=823370679893229568
+2026-12-06T13:32:01.502723Z  INFO                 main discord_desktop_workspace::window_visibility: video: account's calls visibility changed account=3 calls_visible=false
+2026-12-06T13:32:01.502748Z  INFO                 main discord_desktop_workspace::window_visibility: app: client told app visibility account=3 visible=false why=to the background
+2026-12-06T13:32:01.502774Z  INFO                 main libdiscord_voice::video_policy: video policy: hidden-app timer started: incoming video and Go Live stop when it expires unless the app is shown timeout_ms=30000 incoming_enabled=true
+2026-12-06T13:32:01.502826Z  INFO                 main libdiscord_ops_voice::voice: voice: app visibility changed visible=false calls=0
+2026-12-06T13:32:01.502886Z  INFO                 main client{account=1}: libdiscord::presence: presence: afk idle=false afk=true cause=background
+2026-12-06T13:32:01.503108Z  INFO                 main client{account=1}: libdiscord::presence: presence: sent status=Dnd afk=true since_ms=0 deferred=false
+2026-12-06T13:32:01.503132Z  INFO                 main client{account=3}: libdiscord::presence: presence: afk idle=false afk=true cause=background
+2026-12-06T13:32:01.503190Z  INFO                 main discord_desktop_workspace::window_visibility: app: client told app visibility account=3 visible=false why=signed in
+2026-12-06T13:32:01.503327Z  INFO                 main discord_desktop_voice::voice::video_surfaces_mac: video: macOS GPU path on account=3 own_preview=true
+2026-12-06T13:32:01.503351Z  INFO                 main discord_desktop_voice::voice::selfview_mac: video: macOS camera previews on the GPU path account=3
+2026-12-06T13:32:01.503371Z  INFO                 main discord_desktop_voice::voice::video: video: subscribed to the account's frames account=3
+2026-12-06T13:32:01.542206Z  INFO           libdiscord discord_desktop_platform::rpc_ipc::native: rpc: an account listens on a socket socket=discord-ipc-2
+2026-12-06T13:32:01.542270Z  INFO           libdiscord discord_desktop_platform::rpc_ipc::native: rpc: an account listens on 127.0.0.1 port=6465
+2026-12-06T13:32:01.558383Z  INFO           libdiscord startup: store hydrate steps installed=true total_us=51207 queued_us=48741 read_us=1873 hydrator_us=1673 wake_us=487 install_us=91 after_us=15 relationships_us=355 users_us=39 guilds_us=159 channels_us=82 read_states_us=26 account_us=203 domains_us=392 selected_us=358 sync_us=57 settle_us=2 users=6 channels=15
+2026-12-06T13:32:01.558738Z  INFO           libdiscord libdiscord::identity: identity at=identify client=desktop release_channel=stable client_build_number=678271 native_build_number=2498 host_version=0.0.421 os=Mac OS X os_version=25.6.0 canary_bucketing=false
+2026-12-06T13:32:01.561532Z  INFO                 main discord_desktop_platform::playback: audio backend: the engine is still starting; sounds are dropped until it runs (PHX-5376) what=Ring reason=EngineStarting
+2026-12-06T13:32:01.619594Z  INFO    voice-engine-init media_engine::cameras: cameras: camera-avf
+2026-12-06T13:32:01.730140Z  INFO    voice-engine-init libdiscord_voice::krisp: krisp: loaded sdk=9.9.3.891 (static, thz-v9-2025-09-18) models=[krisp-vad-o-v2.kef, krisp-nc-o-nb-v2.kef, krisp-nc-o-lite-v1.kef, krisp-nc-o-med-v7.kef, krisp-bvc-o-pro-v3.kef] dir=(path not logged)
+2026-12-06T13:32:01.730268Z  INFO    voice-engine-init libdiscord_voice::krisp_paths: krisp status engine=media_engine line=krisp: loaded sdk=9.9.3.891 (static, thz-v9-2025-09-18) models=[krisp-vad-o-v2.kef, krisp-nc-o-nb-v2.kef, krisp-nc-o-lite-v1.kef, krisp-nc-o-med-v7.kef, krisp-bvc-o-pro-v3.kef] dir=(path not logged)
+2026-12-06T13:32:01.730379Z  INFO    voice-engine-init discord_desktop_voice::voice::engine: voice engine started elapsed_ms=559 engine_name=PhoenixMediaEngine engine_tag=rust
+2026-12-06T13:32:01.743306Z  INFO    voice-engine-init libdiscord::ops::voice_device_watch::native: voice: device watcher started for the engine pushed=true
+2026-12-06T13:32:01.743421Z  INFO    voice-engine-init libdiscord::ops::voice_input: voice fidelity caps experiment=2026-08-audio-fidelity variant=0 source=server_assignment krisp=false noise_suppression=true echo_cancellation=true max_sample_rate_hz=0 max_channel_count=0
+2026-12-06T13:32:01.744740Z  INFO    voice-engine-init libdiscord_ops_clips::clips: clips: the voice engine started; setting the recorder up
+2026-12-06T13:32:01.744786Z  INFO    voice-engine-init libdiscord_ops_clips::clips: clips: waiting for the hardware encoder probe before setting the recorder up
+2026-12-06T13:32:01.744824Z  INFO    voice-engine-init libdiscord_engine_adapter::rust_engine::game_hook: capture-diag: game hook seam installed=false
+2026-12-06T13:32:01.744981Z  INFO    voice-engine-init libdiscord::ops::voice_input: voice fidelity caps experiment=2026-08-audio-fidelity variant=0 source=server_assignment krisp=true noise_suppression=false echo_cancellation=true max_sample_rate_hz=0 max_channel_count=0
+2026-12-06T13:32:01.745172Z  INFO    voice-engine-init libdiscord_engine_adapter::rust_engine::game_hook: capture-diag: game hook seam installed=false
+2026-12-06T13:32:01.745261Z  INFO    voice-engine-init libdiscord::ops::voice_input: voice fidelity caps experiment=2026-08-audio-fidelity variant=0 source=server_assignment krisp=true noise_suppression=false echo_cancellation=true max_sample_rate_hz=0 max_channel_count=0
+2026-12-06T13:32:01.745501Z  INFO    voice-engine-init libdiscord_engine_adapter::rust_engine::game_hook: capture-diag: game hook seam installed=false
+2026-12-06T13:32:01.745574Z  INFO    voice-engine-init discord_desktop_voice::voice::engine: voice watchdog: started
+2026-12-06T13:32:01.745599Z  INFO    voice-engine-init startup: startup step step=voice engine ms=1453 mark=step utc=2026-12-06T13:32:01.745Z uptime_ms=6718 cpu_ms=4415
+2026-12-06T13:32:01.745656Z  INFO                 main discord_desktop_clips::clips::glue: clips: Save Clip keybind re-checked why=engine-start available=false
+2026-12-06T13:32:01.745657Z  INFO    voice-engine-init discord_desktop_voice::voice::media_mode: oop-media exposure media_mode=in_process (not_enrolled) outcome=NotExposed
+2026-12-06T13:32:01.745715Z  INFO                 main discord_desktop_platform::playback: audio backend (PHX-5376) what=Ring backend=Engine reason=EngineReady
+2026-12-06T13:32:01.765307Z  INFO                 main discord_desktop_platform::badge::imp: app badge: Dock label set label=Some("32") stored=Some("32")
+2026-12-06T13:32:01.901197Z  WARN     krisp-host-check krisp::host_check: krisp: host not verified as signed by Discord, Krisp is not enabled reason=the app isn't signed with "Developer ID Application: Discord, Inc. (53Q6R32WPB)"
+2026-12-06T13:32:02.028019Z  INFO           libdiscord client{account=3}: libdiscord_gateway::voice_diag: voice diag event=READY at_ms=467 conn=1 session_tag=…7b00c3
+2026-12-06T13:32:02.028189Z  INFO           libdiscord client{account=3}: startup: startup milestone milestone=ready utc=2026-12-06T13:32:02.028Z uptime_ms=7001 cpu_ms=4630
+2026-12-06T13:32:02.028633Z  INFO           libdiscord client{account=3}: libdiscord::presence: presence: sent status=Dnd afk=false since_ms=0 deferred=false
+2026-12-06T13:32:02.034878Z  WARN             dispatch libdiscord_dispatch::manager: failed to read an install path error=NotFound
+2026-12-06T13:32:02.035118Z  INFO           libdiscord client{account=3}: libdiscord_gateway::voice_diag: voice diag event=op4_sent at_ms=475 conn=1 session_tag=…7b00c3 op4_seq=1
+2026-12-06T13:32:02.035626Z  INFO           libdiscord client{account=3}: startup: startup milestone milestone=ready_supplemental utc=2026-12-06T13:32:02.035Z uptime_ms=7008 cpu_ms=4634
+2026-12-06T13:32:02.035663Z  INFO           libdiscord client{account=3}: startup: startup milestone milestone=fully_loaded utc=2026-12-06T13:32:02.035Z uptime_ms=7008 cpu_ms=4634
+2026-12-06T13:32:02.035699Z  INFO           libdiscord client{account=3}: startup: startup summary line=startup: fully loaded at 7008 ms (friends) | main init 5277 | first frame 6066 | store hydrated 5349 | first screen 6054 | gateway hello 6099 | identify 6099 | ready 7001 | ready supplemental 7008 | store hydrate took 10 ms | ready took 6 ms | ready supplemental took 0 ms | http 5 req (343.4 KB in, 0 B out), gateway in 9 (27.6 KB, 8.7 KB wire), out 8 (6.8 KB) | at first screen: 0 http, 0 gw in, 0 gw out | at ready: 5 http, 9 gw in, 6 gw out
+2026-12-06T13:32:02.105675Z  INFO           libdiscord client{account=1}: libdiscord_gateway::voice_diag: voice diag event=READY at_ms=841 conn=1 session_tag=…24e4b5
+2026-12-06T13:32:02.106373Z  INFO           libdiscord client{account=1}: libdiscord::presence: presence: sent status=Dnd afk=true since_ms=0 deferred=false
+2026-12-06T13:32:02.111495Z  INFO           libdiscord client{account=1}: libdiscord_gateway::voice_diag: voice diag event=op4_sent at_ms=847 conn=1 session_tag=…24e4b5 op4_seq=1
+2026-12-06T13:32:02.116902Z  WARN             dispatch libdiscord_dispatch::manager: failed to read an install path error=NotFound
+[2m2026-12-06T13:32:02.254973Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m metal frame probe [3mframes[0m[2m=[0m32
+2026-12-06T13:32:02.503383Z  INFO           libdiscord client{account=2}: libdiscord_gateway::voice_diag: voice diag event=READY at_ms=1378 conn=1 session_tag=…be4b4c
+2026-12-06T13:32:02.508663Z  INFO           libdiscord client{account=2}: libdiscord::presence: presence: sent status=Idle afk=false since_ms=0 deferred=false
+2026-12-06T13:32:02.513763Z  WARN             dispatch libdiscord_dispatch::manager: failed to read an install path error=NotFound
+[2m2026-12-06T13:32:02.514959Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mcom.discord.libdiscord.storage [3mhits[0m[2m=[0m0
+[2m2026-12-06T13:32:02.515050Z[0m [32m INFO[0m [2mbd::keychain[0m[2m:[0m SecItemCopyMatching [3mclass[0m[2m=[0mgenp [3mservice[0m[2m=[0mlibdiscord [3mhits[0m[2m=[0m0
+2026-12-06T13:32:02.514383Z  INFO                 main client{account=2}: discord_desktop::session: gateway: connection state=Connected
+2026-12-06T13:32:02.514772Z  INFO                 main client{account=2}: discord_desktop::session: signed in: READY
+2026-12-06T13:32:02.515168Z  INFO           libdiscord client{account=2}: libdiscord_gateway::voice_diag: voice diag event=op4_sent at_ms=1393 conn=1 session_tag=…be4b4c op4_seq=1
+2026-12-06T13:32:02.515815Z  INFO                 main discord_desktop_platform::playback: audio backend (PHX-5376) what=StageMusic backend=Engine reason=EngineReady
+2026-12-06T13:32:02.516551Z  INFO                 main startup: startup milestone milestone=interactive utc=2026-12-06T13:32:02.516Z uptime_ms=7489 cpu_ms=4763
+[2m2026-12-06T13:32:03.092849Z[0m [32m INFO[0m [2mbd::gpui[0m[2m:[0m metal frame probe [3mframes[0m[2m=[0m64
+2026-12-06T13:32:03.094425Z  INFO                 main startup: rive: renderer chosen rive_renderer=gpu
+2026-12-06T13:32:04.593551Z  INFO           libdiscord client{account=2}: libdiscord::ops::media_loader: pinned avatars and icons at cold start pinned=246 on_disk=129 on_disk_bytes=389679
+2026-12-06T13:32:04.738965Z  INFO           libdiscord client{account=2}: libdiscord::ops::passkey_signals: webauthn signal signal=signalAllAcceptedCredentials rp_id=discord.com
+2026-12-06T13:32:04.746487Z  WARN ThreadId(39) discord_desktop_platform::passkey_signals::imp: webauthn signal failed signal=signalAllAcceptedCredentials error=The operation couldn’t be completed. (com.apple.AuthenticationServices.AuthorizationError error 1004.)

@@ -100,12 +100,12 @@ fn tracked_views_become_classes() {
 			Some("discord_desktop_chat::chat::toolbar::ChatToolbar"),
 		),
 	);
-	assert_eq!(t.nodes[btn].classes, ["chat-toolbar", "toolbar", "chat", "discord-desktop-chat"]);
-	assert_eq!(compound(&t, btn), r#"div.chat-toolbar.toolbar[role=button][aria-label="Inbox"]"#);
+	assert_eq!(t.nodes[btn].classes, ["chat-toolbar"]);
+	assert_eq!(compound(&t, btn), r#"div.chat-toolbar[role=button][aria-label="Inbox"]"#);
 	assert_eq!(count(&t, ".workspace .chat-toolbar[role=button]").unwrap(), 1);
 	assert_eq!(count(&t, r#"[view$="::ChatToolbar"]"#).unwrap(), 1);
 	let (sel, n) = unique_selector(&t, btn);
-	assert_eq!((sel.as_str(), n), (r#"div.chat-toolbar.toolbar[role=button][aria-label="Inbox"]"#, 1));
+	assert_eq!((sel.as_str(), n), (r#"div.chat-toolbar[role=button][aria-label="Inbox"]"#, 1));
 }
 
 #[test]

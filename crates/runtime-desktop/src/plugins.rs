@@ -64,3 +64,13 @@ pub fn emit(kind: &str, payload: impl FnOnce() -> String) {
 pub fn list() -> Vec<betterdiscord::plugins::PluginInfo> {
 	HOST.try_lock().ok().and_then(|g| g.as_ref().map(|h| h.list())).unwrap_or_default()
 }
+
+/// Switch a plugin (by its BD id) on or off, kept for the next launch.
+pub fn set_enabled(id: &str, on: bool) -> Result<(), String> {
+	let id = betterdiscord::addons::AddonId::from_stored(id).ok_or("bad plugin id")?;
+	let dir = std::env::var_os("BD_PLUGINS_DIR")
+		.map(std::path::PathBuf::from)
+		.ok_or("BD_PLUGINS_DIR not set")?;
+	let mut g = HOST.lock().map_err(|_| "plugin host poisoned")?;
+	g.as_mut().ok_or("plugins not started")?.set_enabled(&dir, &id, on)
+}

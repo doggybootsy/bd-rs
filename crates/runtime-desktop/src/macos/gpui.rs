@@ -15,7 +15,17 @@ use std::ffi::CString;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Ghost windows (`BD_BACKGROUND=ghost`): they say they're key.
+pub fn ghost() -> bool {
+	std::env::var("BD_BACKGROUND").is_ok_and(|v| v == "ghost")
+}
+
 pub fn init() {
+	match std::env::var("BD_BACKGROUND").ok().as_deref() {
+		Some("1") => keep_in_background(false),
+		Some("ghost") => keep_in_background(true),
+		_ => {}
+	}
 	objc::on_class_registered("GPUIApplication", super::elements::install_app_hook);
 	objc::on_class_registered("GPUIView", |cls| {
 		let methods = objc::methods(cls);
@@ -259,4 +269,91 @@ fn install_frame_probe() -> Result<(), String> {
 	);
 	tracing::info!(target: "bd::gpui", at = format!("{:#x}", img.unslide(target)), "frame probe installed");
 	Ok(())
+}
+
+/// Bring this app's windows to the front (un-minimised) and activate it;
+/// returns how many windows there were. For testing: GPUI draws little for
+/// a window nobody can see.
+pub fn bring_to_front() -> usize {
+	objc::on_main(|| unsafe {
+		let app: Id = msg!(objc::class("NSApplication"), "sharedApplication"; -> Id);
+		let windows: Id = msg!(app, "windows"; -> Id);
+		let n: usize = msg!(windows, "count"; -> usize);
+		for i in 0..n {
+			let w: Id = msg!(windows, "objectAtIndex:", i => usize; -> Id);
+			let visible: bool = msg!(w, "isVisible"; -> bool);
+			let mini: bool = msg!(w, "isMiniaturized"; -> bool);
+			if mini {
+				let _: () = msg!(w, "deminiaturize:", std::ptr::null_mut::<std::ffi::c_void>() => *mut std::ffi::c_void; -> ());
+			}
+			if visible || mini {
+				// (on every Space, full-screen ones included: the Space it's on
+				// may not be the one shown)
+				let _: () = msg!(w, "setCollectionBehavior:", (1usize << 0) | (1 << 8) => usize; -> ());
+				let _: () = msg!(w, "makeKeyAndOrderFront:", std::ptr::null_mut::<std::ffi::c_void>() => *mut std::ffi::c_void; -> ());
+			}
+		}
+		let _: () = msg!(app, "activateIgnoringOtherApps:", true => bool; -> ());
+		n
+	})
+}
+
+// ------------------------------------------------------------------ background test launches
+
+/// `BD_BACKGROUND=1` (test launches while someone uses the Mac): the app
+/// never activates itself and its windows open behind every other window
+/// without becoming key, so it never takes keyboard focus or covers anything.
+/// macOS then hardly asks it for frames. `BD_BACKGROUND=ghost` instead puts
+/// its windows on a display of BD's own (`vdisplay`, off a corner of the
+/// real ones), click-through: never focused and never covering anything, but
+/// drawn (a window capture gets all of it), and they say they're key, so
+/// input made for them (`input`) is taken.
+fn keep_in_background(ghost: bool) {
+	extern "C" fn no_activate(_: Id, _: Sel, _: bool) {}
+	extern "C" fn no_op(_: Id, _: Sel) {}
+	extern "C" fn to_back(this: Id, _: Sel, _: Id) {
+		unsafe {
+			// (ghost: onto BD's own display, `vdisplay`, where it's shown
+			// (so drawn) without covering anything; never above other windows,
+			// and if there's no such display, behind them)
+			if GHOST.load(Ordering::Relaxed) && super::vdisplay::keep_on(this) {
+				let _: () = msg!(this, "setIgnoresMouseEvents:", true => bool; -> ());
+				let _: () = msg!(this, "orderWindow:relativeTo:", 1isize => isize, 0isize => isize; -> ());
+			} else {
+				let _: () = msg!(this, "orderBack:", std::ptr::null_mut::<std::ffi::c_void>() => *mut std::ffi::c_void; -> ());
+			}
+		}
+	}
+	static GHOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+	GHOST.store(ghost, Ordering::Relaxed);
+	unsafe {
+		let app = objc::class("NSApplication");
+		objc::swizzle(app, "activateIgnoringOtherApps:", no_activate as Imp, "v20@0:8B16");
+		objc::swizzle(app, "activate", no_op as Imp, "v16@0:8");
+		let win = objc::class("NSWindow");
+		objc::swizzle(win, "makeKeyAndOrderFront:", to_back as Imp, "v24@0:8@16");
+		objc::swizzle(win, "orderFront:", to_back as Imp, "v24@0:8@16");
+		objc::swizzle(win, "orderFrontRegardless", no_op as Imp, "v16@0:8");
+		objc::swizzle(win, "makeKeyWindow", no_op as Imp, "v16@0:8");
+		// (ghost: its windows say they're the key one, so Phoenix takes input
+		// made for them, `macos::input`: clicks and typing are only for the
+		// active window. The Mac's keyboard still goes to the real key window,
+		// another app's)
+		if ghost {
+			super::vdisplay::watch();
+			extern "C" fn is_key(_: Id, _: Sel) -> bool {
+				true
+			}
+			objc::swizzle(win, "isKeyWindow", is_key as Imp, "B16@0:8");
+		}
+	}
+	betterdiscord::status::set(
+		"gpui.background",
+		true,
+		if ghost {
+			"BD_BACKGROUND=ghost: windows on BD's own display, never focused, click-through"
+		} else {
+			"BD_BACKGROUND: never activates or takes focus"
+		},
+	);
 }

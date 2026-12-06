@@ -23,5 +23,9 @@ fn bd_init() {
 		"BetterDiscord runtime loaded"
 	);
 	#[cfg(target_os = "macos")]
+	if let Some(path) = std::env::var_os("BD_HOOK_PLAN") {
+		macos::write_hook_plan(std::path::Path::new(&path));
+	}
+	#[cfg(target_os = "macos")]
 	macos::init();
 }

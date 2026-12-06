@@ -111,7 +111,7 @@ unsafe fn screen_frame(obj: Id) -> CGRect {
 	}
 }
 
-unsafe fn windows() -> Vec<Id> {
+pub(crate) unsafe fn windows() -> Vec<Id> {
 	unsafe {
 		let app: Id = msg!(objc::class("NSApplication"), "sharedApplication"; -> Id);
 		let arr: Id = msg!(app, "windows"; -> Id);
@@ -121,7 +121,7 @@ unsafe fn windows() -> Vec<Id> {
 }
 
 /// The GPUI view of a window (found by class name, incl. AccessKit's isa-swizzled subclass).
-unsafe fn gpui_view(window: Id) -> Option<Id> {
+pub(crate) unsafe fn gpui_view(window: Id) -> Option<Id> {
 	unsafe fn search(v: Id, depth: usize) -> Option<Id> {
 		unsafe {
 			if objc::class_name(objc::object_getClass(v)).contains("GPUIView") {

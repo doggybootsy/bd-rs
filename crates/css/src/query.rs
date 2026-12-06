@@ -14,6 +14,10 @@ pub fn parse(selector: &str) -> Result<SelectorList, String> {
 	if !p.is_exhausted() {
 		return Err("invalid selector: unexpected trailing input".into());
 	}
+	// generated boxes aren't nodes a query can return
+	if let Some(pe) = list.slice().iter().find_map(|s| s.pseudo_element()) {
+		return Err(format!("invalid selector: ::{} can't be queried", pe.name()));
+	}
 	Ok(list)
 }
 

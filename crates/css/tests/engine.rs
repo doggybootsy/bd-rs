@@ -521,7 +521,7 @@ fn errors_are_recovered_like_browsers() {
         .row:frobnicate { color: blue }
         .row { text-shadow: 1px 1px red; height: 4px }
         @keyframes spin { from { opacity: 0 } }
-        .row::before { color: blue }
+        .row::marker { color: blue }
         "#,
 	);
 	let s = style_of(&e, &t, ids[2]);
@@ -534,7 +534,7 @@ fn errors_are_recovered_like_browsers() {
 		msgs.iter().any(|m| m.contains("invalid selector") && m.contains("frobnicate")),
 		"{msgs:?}"
 	);
-	assert!(msgs.iter().any(|m| m.contains("::before")), "{msgs:?}");
+	assert!(msgs.iter().any(|m| m.contains("::marker")), "{msgs:?}");
 	let warns = e.warnings(id);
 	assert!(warns.iter().any(|w| w.message.contains("text-shadow")), "{warns:?}");
 	assert!(warns.iter().any(|w| w.message.contains("@keyframes")), "{warns:?}");

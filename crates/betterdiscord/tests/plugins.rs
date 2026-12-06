@@ -106,3 +106,27 @@ fn storage_is_keyed_by_identity_not_name() {
 	h3.load(&a, &wasm).unwrap();
 	assert_eq!(h3.list()[0].id, h1.list()[0].id);
 }
+
+#[test]
+fn disabled_plugins_load_but_only_start_when_switched_on() {
+	let dir = tmp("toggle");
+	// (its bd_start traps: started or not shows as `failed`)
+	std::fs::write(dir.join("t.wasm"), wat_plugin("toggled", "unreachable", "")).unwrap();
+	std::fs::write(dir.join("plugins.json"), r#"{"disabled":["toggled"]}"#).unwrap();
+	let mut host = PluginHost::new(dir.join("data"));
+	assert_eq!(host.load_dir(&dir), 0, "nothing switched on");
+	host.start_all();
+	let p = &host.list()[0];
+	assert!(!p.enabled && !p.failed, "a disabled plugin is listed, not started");
+	let id = p.id.clone();
+	let disabled = |d: &Path| -> Vec<String> {
+		let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join("plugins.json")).unwrap()).unwrap();
+		serde_json::from_value(v["disabled"].clone()).unwrap()
+	};
+	host.set_enabled(&dir, &id, true).unwrap();
+	assert!(host.list()[0].enabled && host.list()[0].failed, "switching on starts it");
+	assert!(disabled(&dir).is_empty());
+	host.set_enabled(&dir, &id, false).unwrap();
+	assert!(!host.list()[0].enabled);
+	assert_eq!(disabled(&dir), vec!["toggled".to_string()]);
+}

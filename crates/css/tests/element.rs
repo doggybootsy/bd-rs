@@ -81,9 +81,10 @@ fn node_mapping() {
 	let img = &t.nodes[ix[6]];
 	assert_eq!((img.tag.as_str(), img.id.as_deref(), img.attr("gpui-index")), ("img", None, Some("7")));
 	assert_eq!(img.attr("gpui-path"), Some("chat/message-list"));
-	// views: short + module classes and the exact path
+	// views: the short class only (module segments move between builds)
+	// and the exact path
 	let cv = &t.nodes[ix[1]];
-	assert_eq!(cv.classes[..2], ["chat-view".to_string(), "chat".to_string()]);
+	assert_eq!(cv.classes, ["chat-view".to_string()]);
 	assert_eq!(cv.attr("view"), Some("discord_desktop_chat::chat::ChatView"));
 	assert_eq!(t.nodes[ix[5]].tag, "text");
 }
@@ -151,7 +152,7 @@ fn nested_views_share_a_root() {
 	let n = id.to_node();
 	assert_eq!(n.attr("view"), Some("b::inner::Page"), "innermost view");
 	assert_eq!(n.classes[0], "page", "innermost short class first");
-	assert!(n.classes.contains(&"shell".to_string()) && n.classes.contains(&"outer".to_string()));
+	assert!(n.classes.contains(&"shell".to_string()) && !n.classes.contains(&"outer".to_string()));
 }
 
 #[test]

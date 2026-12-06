@@ -154,7 +154,7 @@ pub enum Tab {
 	Views,
 	Console,
 	Css,
-	Plugins,
+	Addons,
 	Runtime,
 }
 
@@ -163,7 +163,7 @@ pub const TABS: [(Tab, &str); 6] = [
 	(Tab::Views, "Native views"),
 	(Tab::Console, "Console"),
 	(Tab::Css, "CSS"),
-	(Tab::Plugins, "Plugins"),
+	(Tab::Addons, "Addons"),
 	(Tab::Runtime, "Runtime"),
 ];
 
@@ -520,7 +520,7 @@ enum Pending {
 	Info,
 	Tree,
 	Elements,
-	Plugins,
+	Addons,
 	Logs,
 	/// Phoenix's own style of this element (its key)
 	Style(u64),
@@ -581,11 +581,12 @@ pub struct Session {
 	pub hide_layout_boxes: State<bool>,
 	/// CSS tab: the stylesheet being written (saved in the settings file)
 	pub css_text: State<String>,
-	// console, plugins
+	// console, addons
 	pub logs: State<Vec<LogLine>>,
 	pub log_filter: State<String>,
 	pub min_level: State<usize>,
-	pub plugins: State<Vec<PluginEntry>>,
+	/// Addons tab: themes and plugins, and whether each is on
+	pub addons: State<AddonsList>,
 	inner: Rc<RefCell<Inner>>,
 	notify: Arc<Notify>,
 }
@@ -633,7 +634,7 @@ impl Session {
 			logs: State::new(vec![]),
 			log_filter: State::new(String::new()),
 			min_level: State::new(2),
-			plugins: State::new(vec![]),
+			addons: State::new(AddonsList::default()),
 			inner: Rc::new(RefCell::new(Inner {
 				discovery,
 				client: None,
@@ -722,7 +723,7 @@ impl Session {
 				self.call("gpui.tree", Value::Null, Pending::Elements);
 				self.ask_native_style();
 			}
-			Tab::Plugins => self.call("plugins.list", Value::Null, Pending::Plugins),
+			Tab::Addons => self.call("addons.list", Value::Null, Pending::Addons),
 			_ => {}
 		}
 	}
@@ -820,7 +821,7 @@ impl Session {
 							self.style.set(Shared::new(StyleTree::build(&w)));
 							self.elements.set(Shared::new(w));
 						}
-						Pending::Plugins => self.plugins.set(serde_json::from_value(v).unwrap_or_default()),
+						Pending::Addons => self.addons.set(serde_json::from_value(v).unwrap_or_default()),
 						Pending::Style(key) => {
 							// (still the selected element; a pending reply keeps the last)
 							if self.el_selected.get() == Some(key)
@@ -893,8 +894,14 @@ impl Session {
 		self.call("gpui.tree", Value::Null, Pending::Elements);
 	}
 
-	pub fn refresh_plugins(&self) {
-		self.call("plugins.list", Value::Null, Pending::Plugins);
+	pub fn refresh_addons(&self) {
+		self.call("addons.list", Value::Null, Pending::Addons);
+	}
+
+	/// Switch an addon on or off: `kind` "plugin" (by id) or "theme" (by
+	/// file). The answer is the new list.
+	pub fn set_addon(&self, kind: &str, id: String, on: bool) {
+		self.call("addons.set", json!({ "kind": kind, "id": id, "enabled": on }), Pending::Addons);
 	}
 
 	pub fn select_view(&self, id: Option<u64>) {
