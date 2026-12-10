@@ -169,6 +169,14 @@ pub fn process(file: &str, label: &str, src: Option<&Src>) -> Result<Script, Err
 		let blank: String = code[start..end].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
 		code.replace_range(start..end, &blank);
 	}
+	// (the destructuring's own are gone by now)
+	if let Some(p) = code.find("$bindable(") {
+		return Err(Error::at(
+			file,
+			src.at + p,
+			"$bindable() only works as a prop's default: `let Props { x = $bindable(…) } = $props();`. For a value computed from state, use $derived(…)",
+		));
+	}
 	sc.parsed = format!("{{{}}}", replace_runes(&code));
 	sc.base = src.at;
 	let block: syn::Block = parse_rs(file, &Src { code, at: src.at }, "{", "}")?;
@@ -792,6 +800,14 @@ mod tests {
 			rw(&sc, "format!(\"{c} of {n:>3} {{x}} {other}\")"),
 			"format ! (\"{__bd_c} of {__bd_n:>3} {{x}} {other}\" , __bd_c = (* c . access ()) , __bd_n = (* __props . access ()) . n)"
 		);
+	}
+
+	#[test]
+	fn bindable_outside_props_is_an_error() {
+		let s = "struct Props { a: u32 } let Props { a } = $props();\nlet t = $bindable(1);";
+		let e = process(s, "T.svelte", Some(&src(s))).err().expect("an error");
+		let msg = format!("{e:?}");
+		assert!(msg.contains("only works as a prop's default"), "{msg}");
 	}
 
 	#[test]

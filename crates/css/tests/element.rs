@@ -136,9 +136,9 @@ fn id_specificity_in_the_cascade() {
 #[test]
 fn copy_selector_uses_ids() {
 	let (t, ix) = chat();
-	assert_eq!(compound(&t, ix[2]), "div#message-list");
+	assert_eq!(compound(&t, ix[2]), "#message-list");
 	let (sel, n) = unique_selector(&t, ix[2]);
-	assert_eq!((sel.as_str(), n), ("div#message-list", 1));
+	assert_eq!((sel.as_str(), n), ("#message-list", 1));
 	let (sel, n) = unique_selector(&t, ix[4]);
 	assert_eq!(n, 1, "{sel}");
 }

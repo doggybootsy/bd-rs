@@ -1,0 +1,290 @@
+/**
+ * @name Nocturne
+ * @author BetterDiscord
+ * @version 1.0.0
+ * @description Deep blue-grey surfaces, soft rounded cards and a periwinkle accent. One look for Discord on desktop and on iOS.
+ *
+ * Phoenix desktop and Phoenix iOS share no element ids (iOS has its own
+ * mobile screens), so this sheet has one palette and two sets of rules:
+ * `@media (platform: desktop)` and `@media (platform: ios)`. Both paint the
+ * same parts the same way: the window, the panels beside the chat, the
+ * channel header, the chat, the message box (a rounded pill), search fields,
+ * buttons and the user panel.
+ *
+ * Only colours, borders and corners change: Phoenix keeps its own layout on
+ * both, and its own text colours where they carry meaning (role colours,
+ * mentions, links).
+ */
+
+:root {
+	/* surfaces, darkest first */
+	--nt-bg-0: #0e1018;
+	--nt-bg-1: #131622;
+	--nt-bg-2: #181c2a;
+	--nt-bg-3: #20253a;
+	--nt-bg-4: #2a3049;
+
+	--nt-hover: #222842;
+	--nt-border: #2a3048;
+
+	--nt-text-1: #e9ecf7;
+	--nt-text-2: #b6bdd4;
+	--nt-text-3: #7f88a8;
+
+	--nt-accent: #7b8cff;
+	--nt-online: #5fd39a;
+
+	--nt-radius: 14px;
+	--nt-radius-small: 10px;
+}
+
+/* ======================================================================
+   Desktop
+   ====================================================================== */
+
+@media (platform: desktop) {
+	/* ---- the window: the darkest surface, behind everything ----------- */
+
+	#root,
+	#workspace,
+	#app-body,
+	#app-title,
+	#title-bar,
+	.main-split,
+	.region,
+	.rail-view,
+	.side-pane-layer,
+	#rail-nav,
+	#rail {
+		background-color: var(--nt-bg-0);
+	}
+
+	/* ---- the panel beside the chat: channels, DMs, friends ------------ */
+
+	#sidebar-nav,
+	:has(> .region),
+	#dm-list-box,
+	#dm-header,
+	#channels {
+		background-color: var(--nt-bg-1);
+	}
+
+	#sidebar-nav {
+		border-radius: var(--nt-radius) 0 0 0;
+	}
+
+	/* ---- the channel header ------------------------------------------- */
+
+	#channel-header,
+	#friends-header {
+		background-color: var(--nt-bg-3);
+		border-bottom: 1px solid var(--nt-border);
+	}
+
+	/* ---- the chat ----------------------------------------------------- */
+
+	#chat-messages-section,
+	#chat-messages,
+	#friends-main,
+	#friends-tab-panel,
+	#friends-list,
+	#friends-active-now,
+	#friends-active-now-list,
+	#composer-backing {
+		background-color: var(--nt-bg-2);
+	}
+
+	#message-time-text {
+		color: var(--nt-text-3);
+	}
+
+	/* ---- the message box: a rounded pill with a thin edge -------------
+	   (Phoenix draws it as two filled boxes, the outer one 1px larger:
+	   the outer is the edge, the inner the fill) */
+
+	:has(> * > #composer-scroller) {
+		background-color: var(--nt-border);
+		border-radius: var(--nt-radius);
+	}
+
+	:has(> #composer-scroller) {
+		background-color: var(--nt-bg-3);
+		border-radius: calc(var(--nt-radius) - 1px);
+	}
+
+	/* ---- search fields ------------------------------------------------ */
+
+	#find-conversation,
+	:has(> * > #rich-text-menu):not(#composer-field) {
+		background-color: var(--nt-bg-0);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius-small);
+	}
+
+	#rich-text-menu {
+		background-color: var(--nt-bg-0);
+	}
+
+	/* ---- lists: rounded rows, a soft hover, the open one highlighted -- */
+
+	#dm-wrap,
+	#ch-wrap,
+	#friend,
+	#friends,
+	#dm-top-item {
+		border-radius: var(--nt-radius-small);
+	}
+
+	#dm-wrap:hover,
+	#ch-wrap:hover,
+	#friend:hover,
+	#friends:hover,
+	#dm-top-item:hover,
+	#dm-shop-row-item:hover {
+		background-color: var(--nt-hover);
+	}
+
+	/* the "Active Now" cards (like iOS's activity cards on its home
+	   screen) */
+	#friends-active-now #active {
+		background-color: var(--nt-bg-3);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+	}
+
+	#ch-wrap,
+	#dm-wrap,
+	#dm-top-item,
+	#find-conversation {
+		color: var(--nt-text-2);
+	}
+
+	#ch-wrap:hover,
+	#dm-wrap:hover,
+	#dm-top-item:hover {
+		color: var(--nt-text-1);
+	}
+
+	#cat-item,
+	#channels-heading {
+		color: var(--nt-text-3);
+	}
+
+	#friend-row-name,
+	#active-now-name {
+		color: var(--nt-text-1);
+	}
+
+	/* ---- the user panel: a card ---------------------------------------- */
+
+	#user-panels {
+		background-color: var(--nt-bg-3);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+	}
+}
+
+/* ======================================================================
+   iOS
+   ====================================================================== */
+
+@media (platform: ios) {
+	/* ---- home: the server rail and the window behind the cards -------- */
+
+	#home-shell {
+		background-color: var(--nt-bg-0);
+	}
+
+	/* the channel / DM list: a card (Phoenix's rounded frame around it is
+	   its edge) */
+	:has(> #channel-list-panel) {
+		border-color: var(--nt-border);
+	}
+
+	#channel-list-panel {
+		background-color: var(--nt-bg-1);
+	}
+
+	/* ---- search fields and the buttons beside them --------------------- */
+
+	#dm-search,
+	#guild-search {
+		background-color: var(--nt-bg-0);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius-small);
+	}
+
+	#dm-add-friends {
+		background-color: var(--nt-bg-3);
+		border-radius: var(--nt-radius-small);
+	}
+
+	#dm-new-message,
+	#guild-invite {
+		background-color: var(--nt-accent);
+		border-radius: var(--nt-radius-small);
+	}
+
+	/* ---- lists: rounded rows ------------------------------------------- */
+
+	#dm\.row {
+		border-radius: var(--nt-radius-small);
+	}
+
+	/* ---- the user panel ("You" bar): a card ---------------------------- */
+
+	#you-bar-card {
+		background-color: var(--nt-bg-3);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+	}
+
+	/* ---- a chat --------------------------------------------------------
+	   Phoenix paints the screen on the box holding the header and
+	   #chat-body, and the strip under the status bar on a box before that
+	   one's parent. */
+
+	:has(> #chat-body) {
+		background-color: var(--nt-bg-2);
+	}
+
+	/* the header: the status-bar strip and the row under it, one surface
+	   like desktop's channel header */
+	:has(> * > * > #chat-body) > :first-child,
+	:has(> #dm\.header) {
+		background-color: var(--nt-bg-3);
+	}
+
+	/* its bottom edge */
+	:has(> * > #dm\.header) > :last-child {
+		background-color: var(--nt-border);
+	}
+
+	#message\.content {
+		color: var(--nt-text-1);
+	}
+
+	#message\.timestamp {
+		color: var(--nt-text-3);
+	}
+
+	/* ---- the message box: the same pill as desktop's -------------------- */
+
+	/* (the strip behind it, under the last messages) */
+	:has(> #my-row-avatar-preload) > :first-child > :last-child {
+		background-color: var(--nt-bg-2);
+	}
+
+	#chat-input-container > * > * > * > * > * {
+		background-color: var(--nt-bg-3);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+	}
+
+	#composer\.attachments,
+	#composer\.gift,
+	#composer\.expressions,
+	#Record\ Voice\ Message {
+		border-radius: var(--nt-radius-small);
+	}
+}

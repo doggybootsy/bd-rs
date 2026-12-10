@@ -167,6 +167,54 @@ pub const TABS: [(Tab, &str); 6] = [
 	(Tab::Runtime, "Runtime"),
 ];
 
+/// Which BetterDiscord to inspect: each writes its own discovery file in
+/// the same folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+	Desktop,
+	Ios,
+	Android,
+}
+
+pub const TARGETS: [(Target, &str); 3] = [(Target::Desktop, "Desktop"), (Target::Ios, "iOS"), (Target::Android, "Android")];
+
+impl Target {
+	pub fn file(self) -> &'static str {
+		match self {
+			Target::Desktop => "inspector.json",
+			Target::Ios => "inspector-ios.json",
+			Target::Android => "inspector-android.json",
+		}
+	}
+
+	/// The target a discovery file belongs to (unknown names: desktop).
+	pub fn of(path: &std::path::Path) -> Target {
+		let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+		TARGETS.iter().map(|(t, _)| *t).find(|t| t.file() == name).unwrap_or(Target::Desktop)
+	}
+}
+
+/// Whether a discovery file names a running process.
+fn live(path: &std::path::Path) -> bool {
+	let Some(d) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+		return false;
+	};
+	let Some(pid) = d["pid"].as_u64() else { return false };
+	#[cfg(unix)]
+	{
+		std::process::Command::new("/bin/kill")
+			.args(["-0", &pid.to_string()])
+			.stderr(std::process::Stdio::null())
+			.status()
+			.is_ok_and(|s| s.success())
+	}
+	#[cfg(not(unix))]
+	{
+		let _ = pid;
+		true
+	}
+}
+
 pub const LEVELS: [&str; 5] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
 
 pub fn level_idx(l: &str) -> usize {
@@ -529,6 +577,8 @@ enum Pending {
 
 struct Inner {
 	discovery: PathBuf,
+	/// last check of which targets are running
+	last_scan: Instant,
 	client: Option<Client>,
 	pending: HashMap<u64, Pending>,
 	last_refresh: Instant,
@@ -587,6 +637,10 @@ pub struct Session {
 	pub min_level: State<usize>,
 	/// Addons tab: themes and plugins, and whether each is on
 	pub addons: State<AddonsList>,
+	/// the BetterDiscord being inspected, and which ones are running
+	/// (in `TARGETS` order)
+	pub target: State<Target>,
+	pub running: State<[bool; 3]>,
 	inner: Rc<RefCell<Inner>>,
 	notify: Arc<Notify>,
 }
@@ -610,6 +664,8 @@ impl Session {
 			status: State::new("not connected".into()),
 			connected: State::new(false),
 			tab: State::new(Settings::load(&discovery).tab),
+			target: State::new(Target::of(&discovery)),
+			running: State::new([false; 3]),
 			auto_refresh: State::new(true),
 			info: State::new(None),
 			views: State::new(Shared::new(vec![])),
@@ -637,6 +693,7 @@ impl Session {
 			addons: State::new(AddonsList::default()),
 			inner: Rc::new(RefCell::new(Inner {
 				discovery,
+				last_scan: Instant::now() - Duration::from_secs(60),
 				client: None,
 				pending: HashMap::new(),
 				last_refresh: Instant::now(),
@@ -728,7 +785,52 @@ impl Session {
 		}
 	}
 
+	/// Inspect another BetterDiscord (its discovery file, beside this one).
+	pub fn set_target(&self, t: Target) {
+		if self.target.get() == t {
+			return;
+		}
+		// the old one stops picking/highlighting before it's let go
+		if self.picking.get() {
+			self.call("pick.stop", Value::Null, Pending::Ignore);
+		}
+		self.target.set(t);
+		{
+			let mut i = self.inner.borrow_mut();
+			i.discovery = i.discovery.with_file_name(t.file());
+			i.client = None;
+			i.last_elements = Value::Null;
+			i.last_views = Value::Null;
+		}
+		self.info.set(None);
+		self.views.set(Shared::new(vec![]));
+		self.elements.set(Shared::new(vec![]));
+		self.style.set(Shared::new(StyleTree::default()));
+		self.el_selected.set(None);
+		self.view_selected.set(None);
+		self.native_style.set(None);
+		self.hover.set(None);
+		self.picking.set(false);
+		self.connect();
+	}
+
+	/// Which targets are running (their discovery files name a live pid).
+	fn scan(&self) {
+		let dir = self.inner.borrow().discovery.clone();
+		let mut r = [false; 3];
+		for (n, (t, _)) in TARGETS.iter().enumerate() {
+			r[n] = live(&dir.with_file_name(t.file()));
+		}
+		if r != self.running.get() {
+			self.running.set(r);
+		}
+	}
+
 	fn tick(&self) {
+		if self.inner.borrow().last_scan.elapsed() > Duration::from_secs(3) {
+			self.inner.borrow_mut().last_scan = Instant::now();
+			self.scan();
+		}
 		// BetterDiscord restarted (or isn't up yet): reconnect on its own,
 		// which also sends the stylesheet again
 		// (a connection nothing has come back on for a while is gone too:

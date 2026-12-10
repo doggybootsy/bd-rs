@@ -5,18 +5,17 @@
 //! cargo run -p cli -- run --build 2208    # patch phoenix-builds/2208.app and run it in this terminal
 //! cargo run -p cli -- patch               # patch newest Phoenix, print path
 //! cargo run -p cli -- plugins             # build + install WASM plugins
-//! cargo run -p cli -- inspect             # open the inspector
+//! cargo run -p cli -- inspect             # open the inspector (desktop's or the iOS Simulator's)
 //! ```
 
 mod download;
-mod macho_file;
 mod mcp;
-mod symbols;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use patcher::macos::{DYLIB_NAME, PatchOptions};
 use patcher::profile::{self, Config};
+use patcher::{macho_file, symbols};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -50,7 +49,8 @@ enum Cmd {
 	Run(Target),
 	/// Build the WASM plugins in ./plugins and install them into the plugins dir
 	Plugins,
-	/// Build and open the inspector (connects to the running BetterDiscord)
+	/// Build and open the inspector (connects to the running BetterDiscord:
+	/// desktop, or Phoenix in the iOS Simulator)
 	Inspect,
 	/// MCP server (stdio) driving the running BetterDiscord: screenshots,
 	/// the GPUI tree, styles, addons, and (with --allow-input) pointer and
@@ -201,9 +201,35 @@ fn default_reference(target: &Path) -> Result<PathBuf> {
 	bail!("no build with names in ./phoenix-builds; pass --from")
 }
 
+/// The BetterDiscord to inspect: desktop's or the iOS Simulator's (its
+/// discovery file next to desktop's), whichever is running; the one
+/// started last if both are. None: the inspector's own default.
+fn inspect_target() -> Option<PathBuf> {
+	let desktop = devtools_protocol::default_discovery_path()?;
+	let ios = desktop.with_file_name("inspector-ios.json");
+	let mut live: Vec<(std::time::SystemTime, PathBuf)> = [desktop, ios]
+		.into_iter()
+		.filter_map(|p| {
+			let d: devtools_protocol::Discovery = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+			// (the Simulator's apps are processes on this Mac)
+			let alive = Command::new("/bin/kill")
+				.args(["-0", &d.pid.to_string()])
+				.stderr(std::process::Stdio::null())
+				.status()
+				.is_ok_and(|s| s.success());
+			alive.then(|| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p))).flatten()
+		})
+		.collect();
+	live.sort();
+	live.pop().map(|(_, p)| p)
+}
+
 fn dev_config() -> Config {
 	Config {
-		phoenix_search: vec![repo().join("phoenix-builds")],
+		// the Canary Discord keeps up to date; a new build is patched (and
+		// named from the last one) at the next launch
+		phoenix_search: vec![profile::canary_dir()],
+		references: vec![repo().join("phoenix-builds")],
 		keychain_shim: Some(repo().join(".dev/keychain.json")),
 		debuggable: true,
 		// dev builds expose the inspector server (127.0.0.1 + token)
@@ -336,6 +362,7 @@ fn patch(t: &Target, debug: bool) -> Result<(PathBuf, Config)> {
 		env: profile::phoenix_env(&cfg),
 		debuggable: cfg.debuggable,
 		symbols_dir: Some(repo().join("phoenix-symbols")),
+		references: cfg.references.clone(),
 	};
 	Ok((patcher::macos::prepare(&opts)?, cfg))
 }
@@ -430,7 +457,19 @@ fn main() -> Result<()> {
 		})?,
 		Cmd::Inspect => {
 			let app = build_inspector_app(cli.debug)?;
-			sh(Command::new("/usr/bin/open").arg(&app))?;
+			let target = inspect_target();
+			let mut open = Command::new("/usr/bin/open");
+			open.arg(&app);
+			if let Some(t) = &target {
+				// (a new instance: one already open stays on what it inspects)
+				open.arg("-n").arg("--args").arg(t);
+				println!("inspecting {}", t.display());
+			} else {
+				println!(
+					"no BetterDiscord running to inspect (desktop, or the iOS Simulator app with a BD that has the inspector): the inspector will connect when one starts"
+				);
+			}
+			sh(&mut open)?;
 			println!("{}", app.display());
 		}
 		Cmd::Symbols {
@@ -476,7 +515,18 @@ fn main() -> Result<()> {
 				)?),
 			};
 			eprintln!("reference: {}\ntarget:    {}", reference.display(), target.display());
-			symbols::generate(&reference, &target, &out)?;
+			// a stripped reference uses the names made for it earlier
+			let names = symbols_path(&patcher::macos::bundle_build(
+				&app_of(&reference).context("reference isn't inside an .app")?,
+			)?);
+			let named = macho_file::MachO::open(&reference)?
+				.exports_trie_bytes()
+				.is_some_and(|t| betterdiscord::apple::symbols::find_orphan_root(t).is_some());
+			let names = (!named && names.is_file()).then_some(names);
+			if let Some(n) = &names {
+				eprintln!("names:     {}", n.display());
+			}
+			symbols::generate(&reference, names.as_deref(), &target, &out)?;
 			println!("{}", out.display());
 		}
 		Cmd::Xref { build, strings, slack } => {
@@ -813,6 +863,11 @@ fn ide_gen(file: &Path, stdin: bool, write: bool) -> Result<()> {
 		.context("no Cargo.toml above the file")?;
 	let (rs, map) = bd_ui_build::shadow_paths(crate_dir, &file);
 	let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+	// what bd_css drops from `<style>` (the editor shows these as warnings)
+	let css: Vec<String> = bd_ui_build::css_errors(&text, &name)
+		.into_iter()
+		.map(|(line, col, m)| format!("{line}:{col}: {m}"))
+		.collect();
 	match bd_ui_build::ide::shadow_for(&text, &name, &file.display().to_string()) {
 		Ok(sh) => {
 			if write {
@@ -820,11 +875,11 @@ fn ide_gen(file: &Path, stdin: bool, write: bool) -> Result<()> {
 			}
 			println!(
 				"{}",
-				serde_json::json!({ "shadow": rs, "map": sh.map, "code": sh.code, "props": sh.props, "rest": sh.rest })
+				serde_json::json!({ "shadow": rs, "map": sh.map, "code": sh.code, "props": sh.props, "rest": sh.rest, "css": css })
 			);
 		}
 		// a syntax error mid-edit: keep the last good shadow, say why
-		Err(e) => println!("{}", serde_json::json!({ "shadow": rs, "error": e.to_string() })),
+		Err(e) => println!("{}", serde_json::json!({ "shadow": rs, "error": e.to_string(), "css": css })),
 	}
 	Ok(())
 }

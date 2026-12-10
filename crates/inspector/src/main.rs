@@ -4,6 +4,8 @@
 
 mod client;
 mod session;
+#[cfg(test)]
+mod tests;
 mod wake;
 
 mod ui {

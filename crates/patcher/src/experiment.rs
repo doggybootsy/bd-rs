@@ -248,8 +248,9 @@ impl MachO {
 	fn experiment_slots(&self, b: &[u8]) -> Result<HashSet<u64>> {
 		let name = EXPERIMENT.as_bytes();
 		let mut strings = HashSet::new();
-		for (key, s) in &self.sections {
-			if !key.starts_with("__TEXT,") || s.executable {
+		// `__TEXT` on macOS; iOS keeps its literals in `__DATA*` sections
+		for (_, s) in &self.sections {
+			if s.executable || s.size == 0 {
 				continue;
 			}
 			let data = &b[s.offset..s.offset + s.size];

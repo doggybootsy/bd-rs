@@ -255,6 +255,30 @@ mod tests {
 		}
 	}
 
+	/// A decrypted iOS IPA in `phoenix-builds/`: its `PhoenixFatClient` framework.
+	#[test]
+	fn patches_local_ipas() {
+		let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../phoenix-builds");
+		let Ok(dir) = std::fs::read_dir(root) else { return };
+		for ipa in dir.flatten().map(|e| e.path()) {
+			let Ok(original) = std::fs::read(ipa.join("Payload/Discord.app/Frameworks/PhoenixFatClient.framework/PhoenixFatClient")) else {
+				continue;
+			};
+			let mut bytes = original.clone();
+			let baked = std::env::var_os("BD_IOS_TRIE").and_then(|p| std::fs::read(p).ok());
+			if baked.is_none() {
+				eprintln!("set BD_IOS_TRIE to a `bd symbols` file to test iOS gates");
+				return;
+			}
+			let r = patch(&mut bytes, baked.as_deref()).unwrap_or_else(|e| panic!("{ipa:?}: {e:#}"));
+			eprintln!(
+				"{ipa:?}: forced {:?}",
+				r.forced.iter().map(|f| (f.gate, format!("{:#x}", f.address))).collect::<Vec<_>>()
+			);
+			eprintln!("{ipa:?}: skipped {:?}", r.skipped);
+		}
+	}
+
 	/// By shape, `predicate_bypass` is the function its name gives.
 	#[test]
 	fn derived_bypass_matches_name() {

@@ -122,3 +122,43 @@ fn has_child_id_matches_only_the_box_holding_it() {
 	}
 	assert_eq!(bd_css::query::count(&t, "box:has(> #dm-nitro-row-anchor)").unwrap(), 1);
 }
+
+/// Phoenix iOS: unnamed text deep in one of many `#dm.row`s, under a long
+/// chain of containers. The selector starts at the row, not the window.
+#[test]
+fn unique_selectors_start_at_the_nearest_id() {
+	use bd_css::owned::{NodeData, OwnedTree};
+	let mut t = OwnedTree::default();
+	let mut at = t.add(None, NodeData::new("div"));
+	for _ in 0..8 {
+		at = t.add(Some(at), NodeData::new("div"));
+	}
+	for id in ["main-screen", "panels-home", "channel-list-panel"] {
+		let mut d = NodeData::new("div");
+		d.id = Some(id.into());
+		at = t.add(Some(at), d);
+		at = t.add(Some(at), NodeData::new("div"));
+	}
+	let list = t.add(Some(at), NodeData::new("list"));
+	let mut targets = vec![];
+	for k in 0..5 {
+		let mut row = NodeData::new("div");
+		row.id = Some("dm.row".into());
+		row.attrs.push(("gpui-index".into(), format!("{}", 1000 + k)));
+		let row = t.add(Some(list), row);
+		let inner = t.add(Some(row), NodeData::new("div"));
+		t.add(Some(inner), NodeData::new("img"));
+		let col = t.add(Some(inner), NodeData::new("div"));
+		let line = t.add(Some(col), NodeData::new("div"));
+		targets.push(t.add(Some(line), NodeData::new("text")));
+		t.add(Some(line), NodeData::new("text"));
+		let line2 = t.add(Some(col), NodeData::new("div"));
+		t.add(Some(line2), NodeData::new("text"));
+	}
+	let (sel, n) = unique_selector(&t, targets[2]);
+	println!("{sel}");
+	assert_eq!(n, 1, "{sel}");
+	assert_eq!(query_all(&t, &parse(&sel).unwrap()), vec![targets[2]], "{sel}");
+	assert!(sel.starts_with(r#"#dm\.row[gpui-index="1002"]"#), "{sel}");
+	assert!(!sel.contains("main-screen") && sel.matches('>').count() <= 2, "{sel}");
+}

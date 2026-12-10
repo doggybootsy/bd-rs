@@ -77,3 +77,12 @@ impl Client {
 		Ok(id)
 	}
 }
+
+impl Drop for Client {
+	/// Close the connection itself: the reader thread's clone of the socket
+	/// would otherwise keep it open, and the runtime would go on picking,
+	/// highlighting and sending logs to nobody.
+	fn drop(&mut self) {
+		let _ = self.writer.shutdown(std::net::Shutdown::Both);
+	}
+}

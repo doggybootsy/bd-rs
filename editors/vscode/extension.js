@@ -23,6 +23,8 @@ const bySha = new Map();
 let diagnostics;
 /** Markup syntax errors (`bd ide-gen` couldn't parse the file), per .svelte. */
 let syntaxDiagnostics;
+/** `<style>` problems: what bd_css drops, and properties bd_ui doesn't know. */
+let cssDiagnostics;
 /** .svelte fsPaths with a syntax error now: their rust-analyzer ones are stale. */
 const broken = new Set();
 /** "bd-svelte" in the Output panel (and the extension host's log folder). */
@@ -52,6 +54,7 @@ function regen(doc) {
 				log.warn(`bd ide-gen failed for ${key}: ${err ? err.message : "unreadable output"}`);
 				return resolve(cur); // bd missing or failed: keep the last good one
 			}
+			showCssProblems(doc, r.css || []);
 			if (r.error || !r.map) {
 				log.info(`bd ide-gen: ${r.error || "no map"} (${key})`);
 				showSyntaxError(doc, r.error);
@@ -555,6 +558,152 @@ function markupHover(doc, pos) {
 	return undefined;
 }
 
+// ------------------------------------------------------------------ <style>
+//
+// CSS completions come from VS Code's own CSS language service, on a virtual
+// `.css` document: this file with everything outside `<style>` blanked, so
+// positions are the same in both. Property names are trimmed to the ones
+// bd_ui supports (css-properties.json, kept current by a bd_css test).
+
+const CSS_SCHEME = "bd-svelte-css";
+/** virtual uri string -> its text */
+const cssDocs = new Map();
+/** svelte fsPath -> its current virtual uri string */
+const cssDocOf = new Map();
+let cssProperties = null;
+
+function supportedProperties() {
+	if (!cssProperties) {
+		try {
+			cssProperties = new Set(JSON.parse(fs.readFileSync(path.join(__dirname, "css-properties.json"), "utf8")));
+		} catch {
+			cssProperties = new Set();
+		}
+	}
+	return cssProperties;
+}
+
+/** The `<style>` block's content as [start, end) offsets, or null. */
+function styleRange(text) {
+	const m = /<style\b[^>]*>/.exec(text);
+	if (!m) return null;
+	const start = m.index + m[0].length;
+	const close = text.indexOf("</style>", start);
+	return [start, close < 0 ? text.length : close];
+}
+
+/** `text` with everything outside [start, end) blanked (line breaks kept). */
+function blankOutside(text, [start, end]) {
+	const blank = (t) => t.replace(/[^\r\n]/g, " ");
+	return blank(text.slice(0, start)) + text.slice(start, end) + blank(text.slice(end));
+}
+
+/** Class names used in the markup (`class="a {b}"`, `class:name`). */
+function markupClasses(text) {
+	const r = styleRange(text);
+	const markup = r ? text.slice(0, r[0]) + text.slice(r[1]) : text;
+	const out = new Set();
+	for (const m of markup.matchAll(/\bclass="([^"]*)"/g)) {
+		for (const c of m[1].replace(/\{[^}]*\}/g, " ").split(/\s+/)) if (/^[A-Za-z_][\w-]*$/.test(c)) out.add(c);
+	}
+	for (const m of markup.matchAll(/\bclass:([A-Za-z_][\w-]*)/g)) out.add(m[1]);
+	return [...out].sort();
+}
+
+/** Inside a rule's `{ }` at `offset` of the style text (else: a selector). */
+function inDeclarations(style, offset) {
+	let depth = 0;
+	for (let i = 0; i < offset; i++) {
+		const c = style[i];
+		if (c === "/" && style[i + 1] === "*") {
+			const e = style.indexOf("*/", i + 2);
+			if (e < 0 || e >= offset) return depth > 0;
+			i = e + 1;
+		} else if (c === "{") depth++;
+		else if (c === "}" && depth > 0) depth--;
+	}
+	return depth > 0;
+}
+
+/**
+ * Squiggles for `<style>`: bd_css's errors (`bd ide-gen`'s "line:col: message",
+ * a declaration it drops) and property names bd_ui doesn't support (ignored
+ * without an error, like a browser would).
+ */
+function showCssProblems(doc, errors) {
+	if (!cssDiagnostics) return;
+	const out = [];
+	for (const e of errors) {
+		const m = /^(\d+):(\d+):\s*([\s\S]*)$/.exec(e);
+		if (!m) continue;
+		const line = Math.min(Math.max(parseInt(m[1], 10) - 1, 0), doc.lineCount - 1);
+		const text = doc.lineAt(line).text;
+		const col = Math.min(Math.max(parseInt(m[2], 10) - 1, 0), text.length);
+		// the whole declaration from there (its value, usually)
+		const end = text.indexOf(";", col);
+		const range = new vscode.Range(line, col, line, end > col ? end : Math.max(text.length, col + 1));
+		const d = new vscode.Diagnostic(range, m[3], vscode.DiagnosticSeverity.Warning);
+		d.source = "bd_css";
+		out.push(d);
+	}
+	const supported = supportedProperties();
+	const text = doc.getText();
+	const r = styleRange(text);
+	if (r && supported.size) {
+		const style = text.slice(r[0], r[1]);
+		// (`name:` followed by a `{` before any `;`/`}` is a selector: `a:hover {`)
+		const re = /(^|[;{\s])(-?[a-zA-Z][\w-]*)\s*:(?![^;{}]*\{)/g;
+		for (let m; (m = re.exec(style)); ) {
+			const name = m[2].toLowerCase();
+			const at = r[0] + m.index + m[1].length;
+			if (supported.has(name) || !inDeclarations(style, at - r[0])) continue;
+			const d = new vscode.Diagnostic(
+				new vscode.Range(doc.positionAt(at), doc.positionAt(at + m[2].length)),
+				`\`${m[2]}\` isn't supported by bd_ui: it's ignored`,
+				vscode.DiagnosticSeverity.Warning,
+			);
+			d.source = "bd_css";
+			out.push(d);
+		}
+	}
+	cssDiagnostics.set(doc.uri, out);
+}
+
+/** Completions at `pos` if it's inside `<style>`, else null. */
+async function cssCompletions(doc, pos, cctx) {
+	const text = doc.getText();
+	const r = styleRange(text);
+	const off = doc.offsetAt(pos);
+	if (!r || off < r[0] || off > r[1]) return null;
+	// a new uri per version: VS Code keeps a virtual document's first text
+	const uri = vscode.Uri.from({ scheme: CSS_SCHEME, path: `/${doc.version}${doc.uri.path}.css` });
+	const old = cssDocOf.get(doc.uri.fsPath);
+	if (old && old !== uri.toString()) cssDocs.delete(old);
+	cssDocs.set(uri.toString(), blankOutside(text, r));
+	cssDocOf.set(doc.uri.fsPath, uri.toString());
+	const list = (await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", uri, pos, cctx.triggerCharacter)) || new vscode.CompletionList([]);
+	const supported = supportedProperties();
+	const label = (it) => (typeof it.label === "string" ? it.label : it.label.label);
+	list.items = list.items.filter((it) => it.kind !== vscode.CompletionItemKind.Property || supported.size === 0 || supported.has(label(it)));
+	// selectors: this component's own classes
+	const style = text.slice(r[0], r[1]);
+	if (!inDeclarations(style, off - r[0])) {
+		const before = doc.lineAt(pos.line).text.slice(0, pos.character);
+		const m = /\.([\w-]*)$/.exec(before);
+		if (m) {
+			const range = new vscode.Range(pos.translate(0, -m[1].length), pos);
+			for (const c of markupClasses(text)) {
+				const it = new vscode.CompletionItem(c, vscode.CompletionItemKind.Class);
+				it.range = range;
+				it.detail = "class in this component";
+				it.sortText = "0" + c;
+				list.items.push(it);
+			}
+		}
+	}
+	return list;
+}
+
 const SELECTOR = { language: "bd-svelte" };
 
 exports.activate = (ctx) => {
@@ -564,9 +713,17 @@ exports.activate = (ctx) => {
 	ctx.subscriptions.push(diagnostics);
 	syntaxDiagnostics = vscode.languages.createDiagnosticCollection("bd-svelte syntax");
 	ctx.subscriptions.push(syntaxDiagnostics);
+	cssDiagnostics = vscode.languages.createDiagnosticCollection("bd-svelte css");
+	ctx.subscriptions.push(cssDiagnostics);
+	ctx.subscriptions.push(
+		vscode.workspace.registerTextDocumentContentProvider(CSS_SCHEME, {
+			provideTextDocumentContent: (uri) => cssDocs.get(uri.toString()) || "",
+		}),
+	);
 	ctx.subscriptions.push(
 		vscode.workspace.onDidCloseTextDocument((doc) => {
 			if (broken.delete(doc.uri.fsPath)) syntaxDiagnostics.delete(doc.uri);
+			if (doc.languageId === "bd-svelte") cssDiagnostics.delete(doc.uri);
 		}),
 	);
 
@@ -586,6 +743,8 @@ exports.activate = (ctx) => {
 			SELECTOR,
 			{
 				async provideCompletionItems(doc, pos, _token, cctx) {
+					const css = await cssCompletions(doc, pos, cctx);
+					if (css) return css;
 					const f = await forward(doc, pos);
 					if (!f) return markupCompletions(doc, pos);
 					const list = await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", f.sdoc.uri, f.spos, cctx.triggerCharacter, 20);
@@ -777,4 +936,4 @@ exports.activate = (ctx) => {
 exports.deactivate = () => {};
 
 // for tests (no VS Code needed)
-exports.__test = { markupCompletions, markupHover, markupContext, cssClassDefinition };
+exports.__test = { markupCompletions, markupHover, markupContext, cssClassDefinition, styleRange, blankOutside, markupClasses, inDeclarations, showCssProblems, setCssDiagnostics: (c) => (cssDiagnostics = c) };

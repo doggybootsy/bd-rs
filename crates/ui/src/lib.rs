@@ -347,6 +347,7 @@ impl Ui {
 				&self.tree,
 				&self.styles,
 				&self.rects,
+				&self.clips,
 				&self.layout.content,
 				&self.engine,
 				self.focused,

@@ -128,6 +128,42 @@ const RADIUS: [P; 4] = [
 ];
 
 /// Longhands a (shorthand) name expands to.
+/// Shorthands [`longhands`] expands (with [`PropertyId::ALL`]: every
+/// property name bd_css accepts).
+pub const SHORTHANDS: &[&str] = &[
+	"margin",
+	"padding",
+	"inset",
+	"border-width",
+	"border-color",
+	"border-style",
+	"border-radius",
+	"border",
+	"border-top",
+	"border-right",
+	"border-bottom",
+	"border-left",
+	"gap",
+	"overflow",
+	"flex",
+	"background",
+	"scrollbar-color",
+	"text-decoration",
+];
+
+/// Every property name an author can write (internal `-bd-` longhands
+/// left out), sorted.
+pub fn author_property_names() -> Vec<&'static str> {
+	let mut v: Vec<&'static str> = PropertyId::ALL
+		.iter()
+		.map(|p| p.name())
+		.filter(|n| !n.starts_with("-bd-"))
+		.chain(SHORTHANDS.iter().copied())
+		.collect();
+	v.sort_unstable();
+	v
+}
+
 pub fn longhands(name: &str) -> Option<Vec<PropertyId>> {
 	if let Some(p) = PropertyId::from_name(name) {
 		return Some(vec![p]);
@@ -375,10 +411,7 @@ fn single(id: P, i: &mut Parser) -> PResult<Value> {
 				v => v,
 			})
 		}
-		P::Position => {
-			let v = kw(i, &["relative", "absolute", "static"])?;
-			Ok(if v == Value::Keyword("static") { Value::Keyword("relative") } else { v })
-		}
+		P::Position => kw(i, &["static", "relative", "absolute", "fixed", "sticky"]),
 		P::Top | P::Right | P::Bottom | P::Left => length_auto(i),
 		P::Width | P::Height | P::MinWidth | P::MinHeight => {
 			if i.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {

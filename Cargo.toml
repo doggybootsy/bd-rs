@@ -43,3 +43,8 @@ rustc-demangle = "0.1"
 
 [profile.release]
 debug = 1
+
+# the patcher matches function names across ~400 MB executables (seconds
+# optimised, many minutes not): optimised in dev builds of `bd` too
+[profile.dev.package.patcher]
+opt-level = 3

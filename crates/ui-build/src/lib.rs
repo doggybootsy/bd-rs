@@ -63,6 +63,34 @@ pub fn compile_component(text: &str, name: &str, path: &str) -> Result<(String, 
 	Ok((tokens.0.to_string(), tokens.1))
 }
 
+/// What bd_css rejects in a `<style>` block (dropped when the sheet loads),
+/// as (line, column, message) in the .svelte file, 1-based.
+fn style_errors(text: &str, st: &parse::Src, name: &str) -> Vec<(usize, usize, String)> {
+	let mut engine = bd_css::StyleEngine::new();
+	let pos = Error::at(text, st.at, "");
+	engine
+		.add_sheet(bd_css::Origin::Base, name, &st.code)
+		.1
+		.into_iter()
+		.map(|e| {
+			let (line, col) = if e.line <= 1 {
+				(pos.line, pos.col + e.column as usize - 1)
+			} else {
+				(pos.line + e.line as usize - 1, e.column as usize)
+			};
+			(line, col, e.message)
+		})
+		.collect()
+}
+
+/// [`style_errors`] of a whole .svelte file (none if it doesn't parse).
+pub fn css_errors(text: &str, name: &str) -> Vec<(usize, usize, String)> {
+	match parse::parse(text) {
+		Ok(f) => f.style.as_ref().map(|st| style_errors(text, st, name)).unwrap_or_default(),
+		Err(_) => vec![],
+	}
+}
+
 /// (module tokens, CSS warnings as "line:col: message")
 fn compile_tokens(text: &str, label: &str, name: &str, path: &str) -> Result<(proc_macro2::TokenStream, Vec<String>), Error> {
 	let f = parse::parse(text)?;
@@ -71,17 +99,11 @@ fn compile_tokens(text: &str, label: &str, name: &str, path: &str) -> Result<(pr
 	let (scope_class, css) = match &f.style {
 		Some(st) if !st.code.trim().is_empty() => {
 			let class = format!("s-{:08x}", fnv(path) as u32);
-			// check the author's CSS (positions as written)
-			let mut engine = bd_css::StyleEngine::new();
-			for e in engine.add_sheet(bd_css::Origin::Base, name, &st.code).1 {
-				let pos = Error::at(text, st.at, "");
-				let (line, col) = if e.line <= 1 {
-					(pos.line, pos.col + e.column as usize - 1)
-				} else {
-					(pos.line + e.line as usize - 1, e.column as usize)
-				};
-				warnings.push(format!("{line}:{col}: {}", e.message));
-			}
+			warnings.extend(
+				style_errors(text, st, name)
+					.into_iter()
+					.map(|(line, col, m)| format!("{line}:{col}: {m}")),
+			);
 			(Some(class.clone()), Some(css::scope(&st.code, &class)))
 		}
 		_ => (None, None),

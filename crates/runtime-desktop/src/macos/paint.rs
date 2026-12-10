@@ -240,6 +240,20 @@ thread_local! {
 	static PAINT_DONE: std::cell::RefCell<HashSet<usize>> = std::cell::RefCell::new(Default::default());
 	/// nodes an element painted as this frame
 	static NODES_PAINTED: std::cell::RefCell<HashSet<usize>> = std::cell::RefCell::new(Default::default());
+	/// prepaint's own `BOX_SEEN`, `BOX_DONE`, `PAINT_DONE` and
+	/// `NODES_PAINTED` this frame (see `style_at_prepaint`)
+	static PREPAINT_SETS: std::cell::RefCell<[HashSet<usize>; 4]> = std::cell::RefCell::new(Default::default());
+}
+
+/// Swap the per-frame "painted" sets with prepaint's own.
+fn swap_prepaint_sets() {
+	PREPAINT_SETS.with(|p| {
+		let Ok(mut p) = p.try_borrow_mut() else { return };
+		BOX_SEEN.with(|d| std::mem::swap(&mut *d.borrow_mut(), &mut p[0]));
+		BOX_DONE.with(|d| std::mem::swap(&mut *d.borrow_mut(), &mut p[1]));
+		PAINT_DONE.with(|d| std::mem::swap(&mut *d.borrow_mut(), &mut p[2]));
+		NODES_PAINTED.with(|d| std::mem::swap(&mut *d.borrow_mut(), &mut p[3]));
+	});
 }
 
 /// The draw ended: hooks outside a tracked draw do nothing.
@@ -402,6 +416,12 @@ pub fn style_at_prepaint(out: usize, inter: usize, hitbox: usize, slot: usize, a
 		return;
 	}
 	AT_PREPAINT.with(|c| c.set(true));
+	// (prepaint finds its node too, but paints nothing: what it finds must
+	// not count as painted when the element paints later this frame. In a
+	// partial frame (a hovered row's view drawn again) prepaint found the
+	// friends list's nodes, and painting then took them for some other
+	// element's, "painted already": the list painted Phoenix's colours)
+	swap_prepaint_sets();
 	element_paint_start(slot, at, hint, false);
 	style_computed(out, inter, hitbox);
 	STACK.with(|s| {
@@ -411,6 +431,7 @@ pub fn style_at_prepaint(out: usize, inter: usize, hitbox: usize, slot: usize, a
 			s.truncate(i);
 		}
 	});
+	swap_prepaint_sets();
 	AT_PREPAINT.with(|c| c.set(false));
 }
 
@@ -424,6 +445,7 @@ pub fn frame_start(window: usize) {
 	PAINT_DONE.with(|d| d.borrow_mut().clear());
 	NODES_PAINTED.with(|d| d.borrow_mut().clear());
 	BOX_SEEN.with(|d| d.borrow_mut().clear());
+	PREPAINT_SETS.with(|p| p.borrow_mut().iter_mut().for_each(|s| s.clear()));
 }
 
 static ENGINE: Mutex<Option<StyleEngine>> = Mutex::new(None);

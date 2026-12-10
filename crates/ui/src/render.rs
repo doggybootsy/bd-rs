@@ -312,9 +312,13 @@ pub fn taffy_style(s: &ComputedStyle, ctx: &LengthCtx) -> Style {
 		Some("flex") => t.display = Display::Flex,
 		_ => {}
 	}
-	if kw(s, P::Position) == Some("absolute") {
-		t.position = Position::Absolute;
-	}
+	t.position = match kw(s, P::Position) {
+		Some("relative") => Position::Relative,
+		Some("absolute") => Position::Absolute,
+		Some("fixed") => Position::Fixed,
+		Some("sticky") => Position::Sticky,
+		_ => Position::Static,
+	};
 	let auto = LengthPercentageAuto::auto();
 	t.inset = taffy::Rect {
 		top: lpa(s.get(P::Top), ctx, auto),
@@ -532,6 +536,28 @@ fn clips(s: &ComputedStyle) -> bool {
 	c(P::OverflowX) || c(P::OverflowY)
 }
 
+/// `position: absolute` or `fixed`: out of flow, placed against a containing
+/// block rather than the parent.
+fn out_of_flow(s: &ComputedStyle) -> bool {
+	matches!(kw(s, P::Position), Some("absolute" | "fixed"))
+}
+
+/// The containing block of an out-of-flow box: its nearest positioned
+/// ancestor (`fixed`: none), or none for the window.
+fn containing_block(flat: &Flat, styles: &[ComputedStyle], i: usize) -> Option<usize> {
+	if kw(&styles[i], P::Position) == Some("fixed") {
+		return None;
+	}
+	let mut p = flat.tree.nodes[i].parent();
+	while let Some(a) = p {
+		if matches!(kw(&styles[a], P::Position), Some("relative" | "absolute" | "fixed" | "sticky")) {
+			return Some(a);
+		}
+		p = flat.tree.nodes[a].parent();
+	}
+	None
+}
+
 /// Absolute rects (scroll offsets applied) and each element's visible clip
 /// (intersection of its clipping ancestors), for paint and hit-testing.
 pub(crate) fn position(flat: &Flat, tree: &Tree, styles: &[ComputedStyle], l: &Layout) -> (Vec<Rect>, Vec<Option<Rect>>) {
@@ -540,7 +566,14 @@ pub(crate) fn position(flat: &Flat, tree: &Tree, styles: &[ComputedStyle], l: &L
 	let mut clip: Vec<Option<Rect>> = vec![None; n];
 	for i in 0..n {
 		let r = l.rel[i];
-		let (ox, oy, parent_clip) = match flat.tree.nodes[i].parent() {
+		// taffy places an out-of-flow box relative to its containing block,
+		// and only that block's clipping applies to it
+		let origin = if out_of_flow(&styles[i]) {
+			containing_block(flat, styles, i)
+		} else {
+			flat.tree.nodes[i].parent()
+		};
+		let (ox, oy, parent_clip) = match origin {
 			Some(p) => {
 				let (sx, sy) = tree.get(flat.ids[p]).scroll;
 				let pc = if clips(&styles[p]) {
@@ -575,7 +608,10 @@ fn intersect(a: Option<Rect>, b: Rect) -> Rect {
 	}
 }
 
-/// Paint order: tree order, siblings sorted by `z-index` (stable).
+/// Paint order: tree order, siblings sorted by `z-index` (stable); out-of-flow
+/// (`absolute`/`fixed`) boxes after everything in flow, like CSS's
+/// positioned layer, so a popout isn't covered by later siblings of its
+/// ancestors (hit-testing uses the same order).
 pub(crate) fn paint_order(flat: &Flat, styles: &[ComputedStyle]) -> Vec<usize> {
 	fn z(s: &ComputedStyle) -> i32 {
 		match s.get(P::ZIndex) {
@@ -583,19 +619,32 @@ pub(crate) fn paint_order(flat: &Flat, styles: &[ComputedStyle]) -> Vec<usize> {
 			_ => 0,
 		}
 	}
-	fn walk(i: usize, flat: &Flat, styles: &[ComputedStyle], out: &mut Vec<usize>) {
+	fn walk(i: usize, flat: &Flat, styles: &[ComputedStyle], out: &mut Vec<usize>, later: &mut Vec<usize>) {
 		out.push(i);
 		let mut kids = flat.tree.nodes[i].children().to_vec();
 		kids.sort_by_key(|&c| z(&styles[c]));
 		for c in kids {
-			walk(c, flat, styles, out);
+			if out_of_flow(&styles[c]) {
+				later.push(c);
+			} else {
+				walk(c, flat, styles, out, later);
+			}
 		}
 	}
 	let mut roots: Vec<usize> = (0..flat.tree.len()).filter(|&i| flat.tree.nodes[i].parent().is_none()).collect();
 	roots.sort_by_key(|&r| z(&styles[r]));
 	let mut out = vec![];
+	let mut later = vec![];
 	for r in roots {
-		walk(r, flat, styles, &mut out);
+		walk(r, flat, styles, &mut out, &mut later);
+	}
+	// each out-of-flow layer may hold more of its own: paint them in turn
+	while !later.is_empty() {
+		let mut layer = std::mem::take(&mut later);
+		layer.sort_by_key(|&i| z(&styles[i]));
+		for i in layer {
+			walk(i, flat, styles, &mut out, &mut later);
+		}
 	}
 	out
 }
@@ -635,6 +684,7 @@ pub(crate) fn paint(
 	tree: &Tree,
 	styles: &[ComputedStyle],
 	rects: &[Rect],
+	clip: &[Option<Rect>],
 	content: &[(f32, f32)],
 	engine: &StyleEngine,
 	focused: Option<NodeId>,
@@ -655,11 +705,27 @@ pub(crate) fn paint(
 		boundaries: vec![],
 		bars: vec![],
 		lines: vec![],
+		later: vec![],
 	};
 	let mut roots: Vec<usize> = (0..flat.tree.len()).filter(|&i| flat.tree.nodes[i].parent().is_none()).collect();
 	roots.sort_by_key(|&r| z_of(&styles[r]));
 	for r in roots {
 		cx.node(r);
+	}
+	// out-of-flow boxes on top (the same order as `paint_order`, which
+	// hit-testing uses), clipped only by their containing block's clip
+	while !cx.later.is_empty() {
+		let mut layer = std::mem::take(&mut cx.later);
+		layer.sort_by_key(|&i| z_of(&styles[i]));
+		for i in layer {
+			if let Some(rect) = clip[i] {
+				cx.ops.push(PaintOp::PushClip { rect, radii: [0.0; 4] });
+				cx.node(i);
+				cx.ops.push(PaintOp::PopClip);
+			} else {
+				cx.node(i);
+			}
+		}
 	}
 	(cx.ops, cx.boundaries, cx.bars, cx.lines)
 }
@@ -803,6 +869,8 @@ struct Paint<'a> {
 	boundaries: Boundaries,
 	bars: Vec<Bar>,
 	lines: LineGeometry,
+	/// out-of-flow boxes met on the way: painted after the rest
+	later: Vec<usize>,
 }
 
 impl Paint<'_> {
@@ -924,7 +992,11 @@ impl Paint<'_> {
 		let mut kids = self.flat.tree.nodes[i].children().to_vec();
 		kids.sort_by_key(|&c| z_of(&self.styles[c]));
 		for c in kids {
-			self.node(c);
+			if out_of_flow(&self.styles[c]) {
+				self.later.push(c);
+			} else {
+				self.node(c);
+			}
 		}
 		if clip {
 			self.ops.push(PaintOp::PopClip);

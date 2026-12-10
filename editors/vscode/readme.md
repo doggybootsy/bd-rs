@@ -43,6 +43,14 @@ explains elements, attributes and components' props. **Go to definition / Cmd+ho
 component tags (→ the component's `.svelte`) and prop names (→ the field in `struct Props`):
 generated code carries `/// bd-svelte: file:line:col` markers the extension follows.
 
+**`<style>`**: CSS completion from VS Code's own CSS service (on a virtual `.css` copy of the
+file with everything else blanked), with property names trimmed to what bd_ui supports
+(`css-properties.json`; `cargo test -p css --test vscode_data` rewrites it after a property is
+added). After `.` in a selector, the classes this component's markup uses come first.
+Warnings as you type: declarations bd_css rejects (`bd ide-gen`'s `css`, the same check the
+build prints as `cargo:warning`) and property names bd_ui doesn't support (silently ignored
+otherwise).
+
 The shadow files' own diagnostics also reach the Problems panel (rust-analyzer reports on
 every open file, and the shadows must be open for unsaved text to count). `.bd-ui` is in
 `files.exclude`, and the extension turns on the Problems panel's **Exclude Files** filter

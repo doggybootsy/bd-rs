@@ -1020,10 +1020,19 @@ fn table_counts(trie: &[u8]) -> [(&'static str, usize); 3] {
 
 /// Match `target` against `reference` (both Phoenix executables) and write
 /// the names found to `out`.
-pub fn generate(reference: &Path, target: &Path, out: &Path) -> Result<()> {
+/// `reference_names`: names for a stripped reference (its own `.symbols`),
+/// so each build can be named from the one before it.
+pub fn generate(reference: &Path, reference_names: Option<&Path>, target: &Path, out: &Path) -> Result<()> {
 	let t0 = std::time::Instant::now();
 	let (rm, tm) = (MachO::open(reference)?, MachO::open(target)?);
-	let rtrie = rm.exports_trie_bytes().context("the reference has no export trie")?;
+	let given = match reference_names {
+		Some(p) => Some(std::fs::read(p).with_context(|| format!("read {}", p.display()))?),
+		None => None,
+	};
+	let rtrie = match &given {
+		Some(t) => t.as_slice(),
+		None => rm.exports_trie_bytes().context("the reference has no export trie")?,
+	};
 	let mut named: HashMap<u64, Vec<Vec<u8>>> = HashMap::new();
 	symbols::walk(rtrie, |name, off| named.entry(rm.text_vm + off).or_default().push(name.to_vec()))
 		.map_err(|e| anyhow::anyhow!("reference {}: {e}", reference.display()))?;

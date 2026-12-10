@@ -903,7 +903,6 @@ dependencies = [
  "memchr",
  "patcher",
  "plist",
- "rustc-demangle",
  "serde_json",
  "sha2",
  "tar",
@@ -3278,7 +3277,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "betterdiscord",
+ "libc",
  "patcher",
+ "plist",
  "serde_json",
  "tracing",
 ]
@@ -4408,6 +4409,7 @@ dependencies = [
  "libc",
  "memchr",
  "plist",
+ "rustc-demangle",
  "serde",
  "serde_json",
  "tracing",
@@ -5136,7 +5138,12 @@ name = "runtime-mobile"
 version = "0.1.0"
 dependencies = [
  "betterdiscord",
+ "core-foundation-sys",
+ "css",
  "ctor 0.4.3",
+ "devtools-protocol",
+ "serde",
+ "serde_json",
  "tracing",
 ]
 

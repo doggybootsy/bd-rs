@@ -43,6 +43,10 @@ pub struct PatchOptions {
 	/// without them, made by `bd symbols`); the source build's is copied in
 	/// as `Contents/Resources/bd-symbols.trie`
 	pub symbols_dir: Option<PathBuf>,
+	/// Builds with names (their own, or a `.symbols` in `symbols_dir`) to name
+	/// a stripped build from when it has none: `.app`s or folders of them.
+	/// Builds patched earlier (`<out_root>/<build>/reference`) are used too.
+	pub references: Vec<PathBuf>,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -89,11 +93,8 @@ pub fn bundle_id(app: &Path) -> Option<String> {
 /// Patch (or reuse a cached patch of) `opts.source_app`. Returns the app path.
 pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 	let build = bundle_build(&opts.source_app)?;
-	let symbols = opts
-		.symbols_dir
-		.as_ref()
-		.map(|d| d.join(format!("{build}.symbols")))
-		.filter(|p| p.is_file());
+	let source_exe = exe_of(&opts.source_app)?;
+	let symbols = names_for(opts, &build, &source_exe);
 	let stamp = Stamp {
 		patcher: crate::PATCHER_VERSION,
 		source: opts.source_app.display().to_string(),
@@ -169,6 +170,12 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 		Err(e) => tracing::warn!(target: "patcher", "developer gates not patched: {e:#}"),
 	}
 
+	// no crash reports to Discord's Sentry (its DSN is compiled in)
+	match crate::sentry::disable_file(&exe_path) {
+		Ok(n) => tracing::info!(target: "patcher", dsns = n, "crash reports off"),
+		Err(e) => tracing::warn!(target: "patcher", "crash reports left on: {e:#}"),
+	}
+
 	// 3. branding + isolation
 	info.insert("CFBundleIdentifier".into(), opts.bundle_id.clone().into());
 	info.insert("CFBundleName".into(), opts.display_name.clone().into());
@@ -213,6 +220,9 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 		Err(e) => tracing::warn!(target: "patcher", "no hook plan ({e:#}): every hook will patch code at runtime"),
 	}
 
+	// the stock executable, to name the next build from when Discord updates
+	keep_reference(&opts.out_root.join(&build), &source_exe);
+
 	std::fs::write(&stamp_path, stamp_json)?;
 	// stamp lives inside the sealed bundle: re-sign the outer bundle once more
 	sign_one(&dest, Some(&sanitized_entitlements(&dest, opts.debuggable)?))?;
@@ -224,6 +234,134 @@ pub fn prepare(opts: &PatchOptions) -> Result<PathBuf> {
 	.ok();
 	tracing::info!(target: "patcher", path = %dest.display(), "patched");
 	Ok(dest)
+}
+
+fn exe_of(app: &Path) -> Result<PathBuf> {
+	let info = read_plist(&app.join("Contents/Info.plist"))?;
+	let exe = info
+		.get("CFBundleExecutable")
+		.and_then(Value::as_string)
+		.context("no CFBundleExecutable")?;
+	Ok(app.join("Contents/MacOS").join(exe))
+}
+
+/// Generated names for a build live beside its clone (re-patching replaces
+/// only the `.app`).
+fn generated_names(out_root: &Path, build: &str) -> PathBuf {
+	out_root.join(build).join("names.symbols")
+}
+
+fn has_own_names(exe: &Path) -> bool {
+	crate::macho_file::MachO::open(exe)
+		.ok()
+		.and_then(|m| {
+			m.exports_trie_bytes()
+				.map(|t| betterdiscord::apple::symbols::find_orphan_root(t).is_some())
+		})
+		.unwrap_or(false)
+}
+
+/// Function names for `build` when its executable has none of its own: a
+/// shipped `<build>.symbols`, ones generated earlier, or (first launch after
+/// a Discord update) new ones matched from the nearest build that has names.
+fn names_for(opts: &PatchOptions, build: &str, exe: &Path) -> Option<PathBuf> {
+	let shipped = opts.symbols_dir.as_ref().map(|d| d.join(format!("{build}.symbols")));
+	let generated = generated_names(&opts.out_root, build);
+	if let Some(p) = shipped.into_iter().chain([generated.clone()]).find(|p| p.is_file()) {
+		return Some(p);
+	}
+	if has_own_names(exe) {
+		return None;
+	}
+	let Some((reference, names)) = pick_reference(opts, build) else {
+		tracing::warn!(target: "patcher", build, "no function names and no named build to match them from: most hooks will be off");
+		return None;
+	};
+	tracing::info!(target: "patcher", build, reference = %reference.display(), "naming functions from an earlier build");
+	let tmp = generated.with_extension("tmp");
+	let _ = std::fs::create_dir_all(generated.parent()?);
+	match crate::symbols::generate(&reference, names.as_deref(), exe, &tmp).and_then(|()| Ok(std::fs::rename(&tmp, &generated)?)) {
+		Ok(()) => Some(generated),
+		Err(e) => {
+			let _ = std::fs::remove_file(&tmp);
+			tracing::warn!(target: "patcher", build, "naming functions failed: {e:#}");
+			None
+		}
+	}
+}
+
+/// The named build to match `build`'s functions against: the closest older
+/// build of the same version scheme first. Returns its executable and the
+/// names for it (`None`: it has its own).
+fn pick_reference(opts: &PatchOptions, build: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+	use crate::profile::version_key;
+	let mut found: Vec<(String, PathBuf)> = Vec::new();
+	// earlier patches: <out_root>/<build>/reference/<exe>
+	for e in std::fs::read_dir(&opts.out_root).into_iter().flatten().flatten() {
+		let b = e.file_name().to_string_lossy().into_owned();
+		if b == build {
+			continue;
+		}
+		if let Some(f) = std::fs::read_dir(e.path().join("reference")).into_iter().flatten().flatten().next() {
+			found.push((b, f.path()));
+		}
+	}
+	let mut add_app = |app: &Path| {
+		if let (Ok(b), Ok(exe)) = (bundle_build(app), exe_of(app))
+			&& b != build
+			&& exe.is_file()
+		{
+			found.push((b, exe));
+		}
+	};
+	for r in &opts.references {
+		if r.extension().is_some_and(|e| e == "app") {
+			add_app(r);
+		} else {
+			for e in std::fs::read_dir(r).into_iter().flatten().flatten() {
+				if e.path().extension().is_some_and(|x| x == "app") {
+					add_app(&e.path());
+				}
+			}
+		}
+	}
+	let want = version_key(build);
+	// closest older build of the same scheme (`2498`, `2.0.101368`), then
+	// closest newer, then other schemes newest first
+	let rank = |b: &str| {
+		let k = version_key(b);
+		match (k.len() == want.len(), k < want) {
+			(true, true) => (0, std::cmp::Reverse(k)),
+			(true, false) => (1, std::cmp::Reverse(k.iter().map(|v| u64::MAX - v).collect())),
+			(false, _) => (2, std::cmp::Reverse(k)),
+		}
+	};
+	found.sort_by_key(|(b, _)| rank(b));
+	found.dedup_by(|a, b| a.0 == b.0);
+	for (b, exe) in found {
+		let shipped = opts.symbols_dir.as_ref().map(|d| d.join(format!("{b}.symbols")));
+		if let Some(p) = shipped.into_iter().chain([generated_names(&opts.out_root, &b)]).find(|p| p.is_file()) {
+			return Some((exe, Some(p)));
+		}
+		if has_own_names(&exe) {
+			return Some((exe, None));
+		}
+	}
+	None
+}
+
+/// Keep a copy-on-write clone of the stock executable beside the clone, as
+/// the reference for naming the next build.
+fn keep_reference(build_dir: &Path, exe: &Path) {
+	let dir = build_dir.join("reference");
+	let Some(name) = exe.file_name() else { return };
+	if dir.join(name).is_file() {
+		return;
+	}
+	let _ = std::fs::create_dir_all(&dir);
+	if let Err(e) = run(Command::new("cp").arg("-c").arg(exe).arg(dir.join(name))) {
+		tracing::warn!(target: "patcher", "no reference kept for the next update: {e:#}");
+	}
 }
 
 /// Run the patched executable in plan mode (`BD_HOOK_PLAN`): the runtime
