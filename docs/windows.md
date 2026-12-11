@@ -73,6 +73,8 @@ On 2026-12-11 the x64 picker (`pick-channel.cmd`, or `BetterDiscord.exe --pick-c
 
 The picker now maps the list, list-item and hyperlink control types on that path to CSS roles using their numeric IDs. It prints the nearest row matching `[role=list] > [role=list-item]:has(> [role=link])`. A replay of the captured path checks the selector against the bd-rs CSS engine. Other lists of links can share this structure. The picker reads the path under the pointer and does not paint it.
 
+The [Windows channel-row acceptance test](windows-row-test.md) checks the pixel color of the target and its neighbor before applying a native bd-rs style, after applying it, and after clearing it. Run it with a bd-rs build that can style the native row.
+
 The next native x64 acceptance check is for **Phoenix itself** to draw Nocturne’s `#222842` on one hovered channel row. A neighboring unhovered row must keep its background. Moving the pointer away or disabling the theme while hovering must restore the original background. The CSS engine test `nocturne_channel_hover_restores_the_base_background` exercises these transitions with the shipped Nocturne CSS and a fixture using its desktop `ch-wrap` ID. The Windows UI Automation capture establishes the row’s role and bounds. Its GPUI ID and a Windows renderer interface for applying that computed color are still unverified.
 
 The Windows x64 cross-check of `desktop-core` found dependencies on the Apple ARM64 hook module and the ARM64 GPUI ABI. The CSS engine is available to the Windows launcher independently. Reusing the current desktop paint code requires a Windows integration with the GPUI ABI, access to the paint state for the target element, and a way to redraw after removing the rule.
