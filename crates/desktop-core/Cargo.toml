@@ -1,0 +1,17 @@
+[package]
+name = "desktop-core"
+description = "BetterDiscord desktop runtime core: GPUI hooks, CSS painting, element tree, inspector, plugins. Platform crates (runtime-macos, …) supply a `Platform` and a `Binary`."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustc-hash = "2.1"
+betterdiscord.workspace = true
+tracing.workspace = true
+libc.workspace = true
+devtools-protocol.workspace = true
+css = { path = "../css" }
+ui = { path = "../ui" }
+settings = { path = "../settings" }
+serde_json.workspace = true
+serde.workspace = true

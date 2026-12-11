@@ -26,17 +26,7 @@ pub struct CGRect {
 	pub h: f64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Kind {
-	#[default]
-	Box,
-	/// `TextBox` (a `UILabel` that draws its attributed text itself)
-	Text,
-	Image,
-	/// a text field / view the user types in
-	Input,
-	Other,
-}
+pub use mobile_core::Kind;
 
 pub struct Node {
 	/// (null for a placeholder: a list's row that isn't on screen)
@@ -116,7 +106,7 @@ pub unsafe fn build() -> Built {
 			walk(w, None, &mut b, &mut vec![]);
 		}
 	}
-	signatures(&mut b);
+	b.sigs = mobile_core::style::signatures(&b.tree);
 	b
 }
 
@@ -200,6 +190,25 @@ const MAX_PLACEHOLDERS: isize = 2000;
 /// screen are placeholders (`native="RowCell"`, no view), so
 /// `:nth-child()` counts rows, and a hidden row stays hidden while it's
 /// away (see `collapse`).
+/// A row with no cell to style (off screen, or its cell hidden): a `div`
+/// like a row's, so rules count it.
+fn placeholder(cv: Id, row: super::collapse::Row, on_screen: bool, parent: Option<usize>, b: &mut Built, path: &[String]) {
+	let mut d = NodeData::new("div");
+	d.attrs.push(("native".into(), "RowCell".into()));
+	if !path.is_empty() {
+		d.attrs.push(("gpui-path".into(), path.join("/")));
+	}
+	b.tree.add(parent, d);
+	let mut h = std::collections::hash_map::DefaultHasher::new();
+	(cv as usize, row).hash(&mut h);
+	b.nodes.push(Node {
+		view: std::ptr::null_mut(),
+		kind: Kind::Box,
+		key: (h.finish() as usize) | 1,
+		row: Some((cv, row, on_screen)),
+	});
+}
+
 unsafe fn rows(cv: Id, subs: Id, n: usize, parent: Option<usize>, b: &mut Built, path: &mut Vec<String>) {
 	unsafe {
 		let mut cells: Vec<((isize, isize), Id)> = vec![];
@@ -223,10 +232,20 @@ unsafe fn rows(cv: Id, subs: Id, n: usize, parent: Option<usize>, b: &mut Built,
 		cells.sort_by_key(|c| c.0);
 		let sections: isize = msg!(cv, "numberOfSections"; -> isize);
 		let counts: Vec<isize> = (0..sections).map(|s| msg!(cv, "numberOfItemsInSection:", s => isize; -> isize)).collect();
-		if counts.iter().sum::<isize>() > MAX_PLACEHOLDERS || parent.is_none() {
-			for (row, c) in cells {
+		// (a row's cell hidden by something other than BD (`walk` leaves
+		// hidden views out) still is a row: a placeholder in its place, or
+		// `:nth-child()` and `:last-child` count from the wrong row)
+		let row_node = |row: super::collapse::Row, c: Id, b: &mut Built, path: &mut Vec<String>| {
+			if msg!(c, "isHidden"; -> bool) && !super::is_styled_hidden(c) {
+				placeholder(cv, row, true, parent, b, path);
+			} else {
 				ROW.with(|r| r.set(Some((cv, row, true))));
 				walk(c, parent, b, path);
+			}
+		};
+		if counts.iter().sum::<isize>() > MAX_PLACEHOLDERS || parent.is_none() {
+			for (row, c) in cells {
+				row_node(row, c, b, path);
 			}
 		} else {
 			let mut at = cells.into_iter().peekable();
@@ -235,24 +254,10 @@ unsafe fn rows(cv: Id, subs: Id, n: usize, parent: Option<usize>, b: &mut Built,
 					let row = (sec as isize, item);
 					if at.peek().is_some_and(|c| c.0 == row) {
 						let (_, c) = at.next().unwrap();
-						ROW.with(|r| r.set(Some((cv, row, true))));
-						walk(c, parent, b, path);
+						row_node(row, c, b, path);
 						continue;
 					}
-					let mut d = NodeData::new("div");
-					d.attrs.push(("native".into(), "RowCell".into()));
-					if !path.is_empty() {
-						d.attrs.push(("gpui-path".into(), path.join("/")));
-					}
-					b.tree.add(parent, d);
-					let mut h = std::collections::hash_map::DefaultHasher::new();
-					(cv as usize, row).hash(&mut h);
-					b.nodes.push(Node {
-						view: std::ptr::null_mut(),
-						kind: Kind::Box,
-						key: (h.finish() as usize) | 1,
-						row: Some((cv, row, false)),
-					});
+					placeholder(cv, row, false, parent, b, path);
 				}
 			}
 		}
@@ -261,73 +266,4 @@ unsafe fn rows(cv: Id, subs: Id, n: usize, parent: Option<usize>, b: &mut Built,
 			walk(s, parent, b, path);
 		}
 	}
-}
-
-/// Each node's signature: what it is (tag, id, attributes, state), where
-/// (its parent's signature, its place among its siblings and theirs), how
-/// many children it has, and which ids are anywhere below it. The same
-/// signature as last pass, and the same sheet: the same style.
-///
-/// (The ids below are for `:has()` that looks deeper than the children,
-/// e.g. `:has(> * > * > #chat-body)`: kept as a set, so more rows with an id
-/// already there, like another message, change nothing, but new content
-/// does)
-fn signatures(b: &mut Built) {
-	let t = &b.tree;
-	let below = ids_below(t);
-	let mut sigs = vec![0u64; t.len()];
-	for i in 0..t.len() {
-		let d = &t.nodes[i];
-		let mut h = std::collections::hash_map::DefaultHasher::new();
-		d.tag.hash(&mut h);
-		d.id.hash(&mut h);
-		d.attrs.hash(&mut h);
-		d.state.hash(&mut h);
-		d.children().len().hash(&mut h);
-		if let Some(p) = d.parent() {
-			sigs[p].hash(&mut h);
-			let sib = t.nodes[p].children();
-			sib.len().hash(&mut h);
-			let at = sib.iter().position(|&c| c == i).unwrap_or(0);
-			at.hash(&mut h);
-			// (the siblings before it, for `+` and `~`)
-			for &s in &sib[..at] {
-				t.nodes[s].id.hash(&mut h);
-				t.nodes[s].tag.hash(&mut h);
-			}
-		}
-		// (its children's ids, for `:has(> …)`)
-		for &c in d.children() {
-			t.nodes[c].id.hash(&mut h);
-		}
-		below[i].hash(&mut h);
-		sigs[i] = h.finish();
-	}
-	b.sigs = sigs;
-}
-
-/// Per node, the ids anywhere below it as a 256-bit set (two bits per id;
-/// a collision only misses a change until the next full pass).
-fn ids_below(t: &OwnedTree) -> Vec<[u64; 4]> {
-	let mut below = vec![[0u64; 4]; t.len()];
-	// (children come after their parent: from the end, each node is done
-	// before its parent takes it in)
-	for i in (0..t.len()).rev() {
-		let mut m = below[i];
-		for &c in t.nodes[i].children() {
-			if let Some(id) = &t.nodes[c].id {
-				let mut h = std::collections::hash_map::DefaultHasher::new();
-				id.hash(&mut h);
-				let x = h.finish();
-				for bit in [x & 255, (x >> 8) & 255] {
-					m[(bit / 64) as usize] |= 1 << (bit % 64);
-				}
-			}
-			for k in 0..4 {
-				m[k] |= below[c][k];
-			}
-		}
-		below[i] = m;
-	}
-	below
 }

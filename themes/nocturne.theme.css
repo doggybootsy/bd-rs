@@ -2,11 +2,12 @@
  * @name Nocturne
  * @author BetterDiscord
  * @version 1.0.0
- * @description Deep blue-grey surfaces, soft rounded cards and a periwinkle accent. One look for Discord on desktop and on iOS.
+ * @description Deep blue-grey surfaces, soft rounded cards and a periwinkle accent. One look for Discord on desktop, iOS and Android.
  *
- * Phoenix desktop and Phoenix iOS share no element ids (iOS has its own
- * mobile screens), so this sheet has one palette and two sets of rules:
- * `@media (platform: desktop)` and `@media (platform: ios)`. Both paint the
+ * Phoenix desktop and Phoenix mobile share no element ids (mobile has its
+ * own screens; iOS and Android share theirs), so this sheet has one palette
+ * and two sets of rules: `@media (platform: desktop)` and
+ * `@media (platform: mobile)`. Both paint the
  * same parts the same way: the window, the panels beside the chat, the
  * channel header, the chat, the message box (a rounded pill), search fields,
  * buttons and the user panel.
@@ -88,6 +89,7 @@
 	#friends-main,
 	#friends-tab-panel,
 	#friends-list,
+	#friends-search-results,
 	#friends-active-now,
 	#friends-active-now-list,
 	#composer-backing {
@@ -188,7 +190,7 @@
    iOS
    ====================================================================== */
 
-@media (platform: ios) {
+@media (platform: mobile) {
 	/* ---- home: the server rail and the window behind the cards -------- */
 
 	#home-shell {

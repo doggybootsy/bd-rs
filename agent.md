@@ -39,7 +39,7 @@ a wasm-sandboxed plugin runtime, a CSS→GPUI theme engine, a dev suite.
 | Milestone 1 | inject + log + login persists; GPUI hook located without addresses, BD element drawn. Must work on 2208 and 2233 ✅ |
 | iOS / Android | **Pre-patched** app (user, 2026-11-29): hooks resolved by name and written into the binary at patch time, then re-signed (no runtime code patching on device). Desktop patches at runtime today; moving it to pre-patching too is optional later (would allow hardened runtime / real signing) |
 | Hooking | Pure Rust (own arm64 inline hook + scanner), no C deps |
-| Crates | core `betterdiscord` + `runtime-desktop` + `runtime-mobile` + `patcher` + `launcher` |
+| Crates | core `betterdiscord` + `desktop-core` + `runtime-macos` + `mobile-core` + `runtime-mobile` + `runtime-android` + `patcher` + `launcher` |
 | Logs | stderr + `~/Library/Logs/BetterDiscord/{runtime,launcher}.log` |
 | Skills | plain markdown in `skills/` |
 
@@ -60,9 +60,18 @@ crates/
   betterdiscord/    core lib: plugins (wasmi host, ABI v1), log, scan (patterns/pointers), arm64 decode, hook (inline probe/replace),
                     apple/{image (loaded Mach-O + function starts), objc (runtime FFI, class-registered cbs),
                     keychain (dev shim)}
-  runtime-desktop/  cdylib `libbetterdiscord_desktop.dylib`: ctor entry, dyld __interpose table,
-                    macos/gpui.rs (GPUIView swizzle → badge; Metal frame probe via string anchor)
-  runtime-mobile/   cdylib/staticlib skeleton for iOS/Android
+  desktop-core/     lib: the desktop runtime shared by every desktop (GPUI hooks + element tree `gpuitree`,
+                    CSS painting `paint`/`generated`, `viewtrack`, inspector server, plugins). Platform specifics
+                    behind `platform::{Platform, Binary}`: no cfgs, no AppKit/Mach-O inside
+  runtime-macos/    cdylib `libbetterdiscord_desktop.dylib`: ctor entry, dyld __interpose table, `platform.rs`
+                    (AppKit `Platform` + Mach-O `Binary` for desktop-core), gpui.rs (GPUIView swizzle → badge;
+                    Metal frame probe via string anchor), AccessKit elements, native views, input, vdisplay.
+                    runtime-windows/ and runtime-linux/ will be siblings implementing the same two traits
+  mobile-core/      shared by the mobile runtimes: sheets, cached style compute, looks
+  runtime-mobile/   cdylib/staticlib for iOS (UIKit theming, inspector) on mobile-core
+  runtime-android/  cdylib `libbetterdiscord_android.so` for Phoenix on Android (leyline views over JNI, main
+                    thread via ALooper). `bd download-android` + `bd android-patch [--install]`; patcher/android.rs
+                    (APK repack, Sentry → `.invalid` host, dex checksums) + patcher/elf.rs (DT_NEEDED via PT_NOTE)
   patcher/          clone + LC_LOAD_DYLIB insert + Info.plist rebrand + entitlements + ad-hoc sign; profile.rs
                     = paths/env/Phoenix discovery shared by launcher & cli
   launcher/         `BetterDiscord` executable inside dist/BetterDiscord.app
@@ -118,7 +127,7 @@ Re-patching is cached by a stamp (build, dylib hash, icon, env, patcher version)
   ABI v1 documented at the top of `crates/betterdiscord/src/plugins/mod.rs`.
 - Sandbox: imports only from module `bd` (log, subscribe, storage_*, now_ms); 50M fuel per
   call; 64 MiB memory; trap ⇒ plugin disabled for the session.
-- Runtime glue: `runtime-desktop/src/plugins.rs`. Plugins start on the **first window**
+- Runtime glue: `desktop-core/src/plugins.rs`. Plugins start on the **first window**
   (not at ctor / class registration — Phoenix re-execs after registering GPUI classes).
   Events: `window`, `frame` (try_lock, dropped if host busy).
 - Paths: `BD_PLUGINS_DIR` = `.../BetterDiscord Phoenix/plugins` (+ `plugins.json` disabled list),

@@ -21,7 +21,7 @@ screenshots, input and the GPUI tree.
 ## Input
 
 Input is made for BD's window and handed to its GPUI view (`input.*` in the
-runtime, `crates/runtime-desktop/src/macos/input.rs`). It never goes through
+runtime, `crates/runtime-macos/src/input.rs`). It never goes through
 the Mac's pointer or keyboard, so whoever uses the Mac keeps them.
 
 The account BD runs is a real one, so input is off unless `--allow-input` is

@@ -1,0 +1,20 @@
+[package]
+name = "settings"
+description = "BetterDiscord's settings pages (General, Plugins, Themes, Custom CSS) as bd_ui components, shared by every platform. A platform supplies a `Backend`."
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "bd_settings"
+
+[dependencies]
+ui = { path = "../ui" }
+css = { path = "../css" }
+betterdiscord.workspace = true
+devtools-protocol.workspace = true
+
+[dev-dependencies]
+ui-gpui = { path = "../ui-gpui" }
+
+[build-dependencies]
+ui-build = { path = "../ui-build" }

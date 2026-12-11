@@ -97,9 +97,82 @@ pub fn disable_tree(dir: &Path) -> Result<Vec<(std::path::PathBuf, usize)>> {
 	Ok(changed)
 }
 
+/// A host that never resolves (`.invalid` is reserved for that), `len` long.
+fn dead_host(len: usize) -> Vec<u8> {
+	let mut h: Vec<u8> = b"bdsentryoff"
+		.iter()
+		.copied()
+		.chain(std::iter::repeat(b'x'))
+		.take(len.saturating_sub(8))
+		.collect();
+	h.extend_from_slice(b".invalid");
+	h
+}
+
+/// Point every DSN in `bytes` at a host that never resolves, keeping it a
+/// valid DSN: for Discord's Android (Java) Sentry, which throws on one that
+/// doesn't parse. Same length, same text up to the host (a dex file keeps its
+/// strings sorted, so the start mustn't change). Returns how many.
+pub fn redirect(bytes: &mut [u8]) -> usize {
+	let found = find(bytes);
+	for r in &found {
+		let at = r.start + bytes[r.clone()].iter().position(|&c| c == b'@').unwrap() + 1;
+		let end = r.start + bytes[r.clone()].iter().rposition(|&c| c == b'/').unwrap();
+		if end - at >= 9 {
+			bytes[at..end].copy_from_slice(&dead_host(end - at));
+		}
+	}
+	found.len()
+}
+
+/// [`redirect`] for UTF-16LE text (an Android binary manifest's strings).
+pub fn redirect_utf16(bytes: &mut [u8]) -> usize {
+	let mut n = 0;
+	for parity in 0..2 {
+		// the ASCII characters of the UTF-16 text, one byte each
+		let units: Vec<usize> = (parity..bytes.len().saturating_sub(1)).step_by(2).collect();
+		let mut narrow: Vec<u8> = units.iter().map(|&i| if bytes[i + 1] == 0 { bytes[i] } else { 0xff }).collect();
+		let k = redirect(&mut narrow);
+		if k > 0 {
+			for (j, &i) in units.iter().enumerate() {
+				if bytes[i + 1] == 0 {
+					bytes[i] = narrow[j];
+				}
+			}
+			n += k;
+		}
+	}
+	n
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn redirects_dsn_keeping_its_start() {
+		let dsn = b"https://bf46dfc4bf056a8290a99b9d2b0a93fe@o64374.ingest.us.sentry.io/4512273212899328";
+		let mut b = [b"x\0".as_slice(), dsn, b"\0y"].concat();
+		let len = b.len();
+		assert_eq!(redirect(&mut b), 1);
+		assert_eq!(b.len(), len);
+		let s = String::from_utf8(b).unwrap();
+		// (the host keeps its length: o64374.ingest.us.sentry.io is 26)
+		assert!(
+			s.contains("https://bf46dfc4bf056a8290a99b9d2b0a93fe@bdsentryoffxxxxxxx.invalid/4512273212899328"),
+			"{s}"
+		);
+		assert!(find(s.as_bytes()).is_empty());
+	}
+
+	#[test]
+	fn redirects_utf16() {
+		let dsn = "https://bf46dfc4bf056a8290a99b9d2b0a93fe@o64374.ingest.us.sentry.io/45";
+		let mut b: Vec<u8> = [0u8, 0].into_iter().chain(dsn.encode_utf16().flat_map(|u| u.to_le_bytes())).collect();
+		assert_eq!(redirect_utf16(&mut b), 1);
+		let s = String::from_utf16(&b[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).unwrap();
+		assert!(s.ends_with(".invalid/45") && s.starts_with("https://bf46"), "{s}");
+	}
 
 	#[test]
 	fn blanks_dsn_same_length() {

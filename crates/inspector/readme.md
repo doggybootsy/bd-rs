@@ -3,7 +3,14 @@
 Cross-platform devtools for a running BetterDiscord (think Chrome DevTools).
 Connects to the runtime's inspector server (`BD_INSPECTOR=1`, on by default in
 dev builds) using the discovery file the runtime writes
-(`~/Library/Application Support/BetterDiscord Phoenix/inspector.json` on macOS).
+(`~/Library/Application Support/BetterDiscord Phoenix/inspector.json` on macOS;
+`inspector-ios.json` beside it for the iOS Simulator).
+
+Android: the runtime listens on the device's 127.0.0.1 and writes its
+discovery file into Discord's `files/BetterDiscord`. While the inspector runs,
+`src/android.rs` reads that over adb every 2 s, `adb forward`s a local port to
+it and writes `inspector-android.json` (fresh = running). Needs adb (Android
+SDK, or `PATH`); `ANDROID_SERIAL` picks a device.
 
 ```sh
 cargo run -p inspector            # or: ./target/debug/bd inspect

@@ -19,6 +19,46 @@ const MANIFEST: &str = "https://updates.discord.com/distributions/phoenix/manife
 /// The app names a package may hold (the channel decides which).
 const APP_NAMES: [&str; 2] = ["Discord Development.app", "Discord Phoenix.app"];
 
+/// A reader that shows how much has passed through it.
+pub struct Progress<R> {
+	inner: R,
+	read: u64,
+	total: u64,
+	last_report: u64,
+}
+
+impl<R> Progress<R> {
+	pub fn new(inner: R, total: u64) -> Self {
+		Self {
+			inner,
+			read: 0,
+			total,
+			last_report: 0,
+		}
+	}
+}
+
+impl<R: Read> Read for Progress<R> {
+	fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+		let n = self.inner.read(buf)?;
+		self.read += n as u64;
+		report(self.read, self.total, &mut self.last_report, n == 0);
+		Ok(n)
+	}
+}
+
+/// Progress every 16 MB (and at the end).
+fn report(read: u64, total: u64, last_report: &mut u64, done: bool) {
+	if read - *last_report >= 16 << 20 || (done && read != *last_report) {
+		*last_report = read;
+		if total > 0 {
+			eprint!("\r  {:>4} / {} MB ({:.0}%)", read >> 20, total >> 20, read as f64 * 100.0 / total as f64);
+		} else {
+			eprint!("\r  {} MB", read >> 20);
+		}
+	}
+}
+
 /// A reader that hashes and counts what passes through it.
 struct Hashing<R> {
 	inner: R,
@@ -33,20 +73,7 @@ impl<R: Read> Read for Hashing<R> {
 		let n = self.inner.read(buf)?;
 		self.hash.update(&buf[..n]);
 		self.read += n as u64;
-		// (progress every 16 MB)
-		if self.read - self.last_report >= 16 << 20 || (n == 0 && self.read != self.last_report) {
-			self.last_report = self.read;
-			if self.total > 0 {
-				eprint!(
-					"\r  {:>4} / {} MB ({:.0}%)",
-					self.read >> 20,
-					self.total >> 20,
-					self.read as f64 * 100.0 / self.total as f64
-				);
-			} else {
-				eprint!("\r  {} MB", self.read >> 20);
-			}
-		}
+		report(self.read, self.total, &mut self.last_report, n == 0);
 		Ok(n)
 	}
 }

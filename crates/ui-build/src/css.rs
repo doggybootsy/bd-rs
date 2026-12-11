@@ -22,17 +22,21 @@ pub fn scope(css: &str, class: &str) -> String {
 				let close = block_end(css, i);
 				let body = &css[i + 1..close];
 				let p = prelude.trim();
-				if p.starts_with("@media") || p.starts_with("@supports") || p.starts_with("@layer") || p.starts_with("@container") {
+				// (comments before an at-rule don't make it a selector)
+				let at = without_lead_comments(p);
+				if at.starts_with("@media") || at.starts_with("@supports") || at.starts_with("@layer") || at.starts_with("@container") {
 					out.push_str(prelude);
 					out.push('{');
 					out.push_str(&scope(body, class));
 					out.push('}');
-				} else if p.starts_with('@') {
+				} else if at.starts_with('@') {
 					out.push_str(&css[start..=close.min(b.len() - 1)]);
 				} else {
 					let lead = &prelude[..prelude.len() - prelude.trim_start().len()];
 					out.push_str(lead);
-					out.push_str(&scope_selector_list(p, class));
+					// (a comment before the selector stays, ahead of it)
+					out.push_str(&p[..p.len() - at.len()]);
+					out.push_str(&scope_selector_list(at, class));
 					out.push_str(" {");
 					out.push_str(body);
 					out.push('}');
@@ -52,6 +56,17 @@ pub fn scope(css: &str, class: &str) -> String {
 	}
 	out.push_str(&css[start..]);
 	out
+}
+
+/// `p` without the comments (and space) it starts with.
+fn without_lead_comments(mut p: &str) -> &str {
+	loop {
+		p = p.trim_start();
+		match p.strip_prefix("/*") {
+			Some(rest) => p = rest.find("*/").map(|e| &rest[e + 2..]).unwrap_or(""),
+			None => return p,
+		}
+	}
 }
 
 /// Index of the `}` closing the block opened at `open`.
@@ -170,10 +185,11 @@ mod tests {
 
 	#[test]
 	fn scoping() {
-		let css = "/* c */ .a, div > .b:hover { color: red; }\n@media (width < 600px) { .c .d::before { x: y; } }\n:global(.theme) .e { z: 1; }";
+		let css = "/* c */ .a, div > .b:hover { color: red; }\n/* fills */\n.f { x: y; }\n/* narrow */\n@media (width < 600px) { .c .d::before { x: y; } }\n:global(.theme) .e { z: 1; }";
 		let s = scope(css, "s-1");
 		assert!(s.contains(".a.s-1, div.s-1 > .b:hover.s-1 { color: red; }"), "{s}");
 		assert!(s.contains("@media (width < 600px) { .c.s-1 .d.s-1::before { x: y; } }"), "{s}");
 		assert!(s.contains(".theme .e.s-1 { z: 1; }"), "{s}");
+		assert!(s.contains("/* fills */\n.f.s-1 { x: y; }"), "{s}");
 	}
 }

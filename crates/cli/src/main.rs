@@ -8,6 +8,7 @@
 //! cargo run -p cli -- inspect             # open the inspector (desktop's or the iOS Simulator's)
 //! ```
 
+mod android;
 mod download;
 mod mcp;
 
@@ -76,6 +77,33 @@ enum Cmd {
 		/// Replace the build if it's already there
 		#[arg(long)]
 		force: bool,
+	},
+	/// Download Discord for Android (split APKs) from the Vendetta tracker
+	/// into phoenix-builds/android-<version code>/
+	DownloadAndroid {
+		/// Channel: stable, beta or alpha
+		#[arg(long, default_value = "stable")]
+		channel: String,
+		/// A specific version (359208 or 359.208) instead of the latest
+		#[arg(long)]
+		version: Option<String>,
+		/// Splits to fetch (comma-separated)
+		#[arg(long, value_delimiter = ',', default_values_t = android::DEFAULT_SPLITS.map(String::from))]
+		splits: Vec<String>,
+		/// Replace the build if it's already there
+		#[arg(long)]
+		force: bool,
+	},
+	/// Patch Discord for Android with BD into dist/android-<…>/: build the
+	/// runtime with the NDK, load it from Discord's first library, point
+	/// Sentry nowhere, align and sign every split (.dev/android.keystore, made
+	/// on first use; the same key keeps the app's login across builds)
+	AndroidPatch {
+		/// The download folder (default: the newest phoenix-builds/android-*)
+		src: Option<PathBuf>,
+		/// Then install it on the connected device or emulator
+		#[arg(long)]
+		install: bool,
 	},
 	/// Format with tabs (rustfmt.toml): `cargo fmt` for both workspaces and
 	/// every `.svelte` (scripts through rustfmt, markup/style re-indented).
@@ -348,7 +376,7 @@ fn resolve_target(t: &Target, cfg: &Config) -> Result<PathBuf> {
 }
 
 fn patch(t: &Target, debug: bool) -> Result<(PathBuf, Config)> {
-	cargo_build(debug, &["runtime-desktop"])?;
+	cargo_build(debug, &["runtime-macos"])?;
 	let icon = compile_icon()?;
 	let cfg = dev_config();
 	let opts = PatchOptions {
@@ -368,7 +396,7 @@ fn patch(t: &Target, debug: bool) -> Result<(PathBuf, Config)> {
 }
 
 fn build_app(debug: bool) -> Result<PathBuf> {
-	cargo_build(debug, &["runtime-desktop", "launcher"])?;
+	cargo_build(debug, &["runtime-macos", "launcher"])?;
 	let icon = compile_icon()?;
 	let bin = repo().join("target").join(profile_dir(debug));
 	let app = repo().join("dist/BetterDiscord.app");
@@ -450,6 +478,19 @@ fn main() -> Result<()> {
 		Cmd::Download { channel, version, force } => {
 			let app = download_phoenix(channel, version.as_deref(), *force)?;
 			println!("{}", app.display());
+		}
+		Cmd::DownloadAndroid {
+			channel,
+			version,
+			splits,
+			force,
+		} => {
+			let dir = android::download(&repo().join("phoenix-builds"), channel, version.as_deref(), splits, *force)?;
+			println!("{}", dir.display());
+		}
+		Cmd::AndroidPatch { src, install } => {
+			let out = android::patch(&repo(), src.as_deref(), cli.debug, *install)?;
+			println!("{}", out.display());
 		}
 		Cmd::Mcp { allow_input, allow_send } => mcp::run(mcp::Options {
 			allow_input: *allow_input,

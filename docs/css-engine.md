@@ -157,7 +157,7 @@ no invented vocabulary, no hash classes):
   - **Reading ids.** `SharedString`, `GlobalElementId` and `ElementId`
     layouts are derived from their `Display` impls at startup
     (`betterdiscord::gpui_abi`), never assumed.
-  - **Recording a frame** (`runtime-desktop/src/macos/gpuitree.rs`):
+  - **Recording a frame** (`desktop-core/src/gpuitree.rs`):
     `Window::draw` brackets a frame; element `request_layout` pre/post hooks
     give nesting (kind from the hooked type, id path from argument 1);
     `prepaint` gives bounds (the argument slot is found by sampling: `*x3`
@@ -426,10 +426,10 @@ crates/css/                 platform-agnostic: parser, values, properties, casca
   src/properties.rs         registry: name → parser → Value
   src/cascade.rs            origins, layers, specificity, inheritance → ComputedStyle
   compat/discord-vars.css   Discord var mapping
-crates/runtime-desktop/src/macos/gpuitree.rs   Phase B hooks → bd_css::live (built)
-crates/betterdiscord/src/apple/symbols.rs      Rust names from the orphaned export trie (built)
+crates/desktop-core/src/gpuitree.rs   Phase B hooks → bd_css::live (built)
+crates/betterdiscord/src/symbols.rs            Rust names from the orphaned export trie (built)
 crates/betterdiscord/src/gpui_abi.rs           id layouts from Phoenix's Display impls (built)
-crates/runtime-desktop/src/style/ (planned)
+crates/desktop-core/src/style/ (planned)
   layout.rs                 taffy tier
   paint.rs                  scene tier
   sources.rs                themes dir, custom.css, plugin sheets, hot reload

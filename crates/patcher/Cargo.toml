@@ -14,3 +14,5 @@ tracing.workspace = true
 libc.workspace = true
 memchr.workspace = true
 betterdiscord.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha1 = "0.10"

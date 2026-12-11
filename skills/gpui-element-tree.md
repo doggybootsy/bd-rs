@@ -2,7 +2,7 @@
 
 Design: docs/css-engine.md §3.1. Code: `betterdiscord::apple::symbols` (names),
 `betterdiscord::gpui_abi` (id layouts), `bd_css::element` (element → style node),
-`bd_css::live` (per-window tree), `runtime-desktop/src/macos/gpuitree.rs` (hooks).
+`bd_css::live` (per-window tree), `desktop-core/src/gpuitree.rs` (hooks).
 
 ## Find a Phoenix function by Rust name (no addresses)
 - Offline: list names → `cargo test -p betterdiscord --test symbols` shows the loader; to browse,

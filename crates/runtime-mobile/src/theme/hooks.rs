@@ -145,7 +145,7 @@ unsafe extern "C" fn layout_sublayers(this: Id, sel: Sel, layer: Id) {
 		}
 	} else if super::has_sheet()
 		&& tree::host_class(unsafe { objc::object_getClass(this) }).is_some()
-		&& !CACHE.with(|c| c.try_borrow().map(|c| c.contains_key(&key)).unwrap_or(true))
+		&& !CACHE.with(|c| c.try_borrow().map(|c| c.contains(key)).unwrap_or(true))
 	{
 		super::dirty();
 	}

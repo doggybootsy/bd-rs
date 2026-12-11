@@ -3,7 +3,7 @@
 GPUI creates its ObjC classes at runtime (`objc_allocateClassPair` →
 `objc_registerClassPair`), so they don't exist when our ctor runs.
 
-- `runtime-desktop` interposes `objc_registerClassPair` and calls
+- `runtime-macos` interposes `objc_registerClassPair` and calls
   `betterdiscord::apple::objc::class_registered(cls)`.
 - Register interest with `objc::on_class_registered("GPUIView", |cls| ...)`
   (fires immediately if the class already exists).
@@ -14,7 +14,7 @@ GPUI creates its ObjC classes at runtime (`objc_allocateClassPair` →
   CGRect/NSRect (4×f64 HFA) pass fine through objc_msgSend on arm64.
 - GPUIView is a layer-hosting view (`makeBackingLayer`): don't add subviews to it. Add
   native views to `window.contentView.superview` (NSThemeFrame) instead — see
-  `attach_badge` in `runtime-desktop/src/macos/gpui.rs`.
+  `attach_badge` in `runtime-macos/src/gpui.rs`.
 - Known classes: GPUIApplication, GPUIApplicationDelegate, GPUIView, GPUIWindow, GPUIPanel,
   GPUIWindowStateArchiverDelegate, GPUIWindowStateKeyedUnarchiver.
   `GPUIView registered` log line dumps all selectors.

@@ -2,6 +2,7 @@
 //! gpui-pre backend, laid out like Chrome DevTools. The previous egui UI:
 //! `--features egui --bin bd-inspector-egui`.
 
+mod android;
 mod client;
 mod session;
 #[cfg(test)]
@@ -74,6 +75,9 @@ fn main() {
 		.map(PathBuf::from)
 		.or_else(devtools_protocol::default_discovery_path)
 		.expect("cannot determine discovery file path");
+
+	// (BetterDiscord on an Android device: reached over adb)
+	android::start(discovery.with_file_name(session::Target::Android.file()));
 
 	let in_app_bundled = in_app_bundle();
 

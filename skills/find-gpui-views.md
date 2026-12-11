@@ -26,7 +26,7 @@ every copy of a string literal and the functions (unslid vmaddr) that reference 
 
 ## Implemented (2026-11-29, compiled, NOT yet run)
 - `betterdiscord::hook::around` (pre + post hook, no stack args) and `hook::safe_read`.
-- `runtime-desktop/src/macos/viewtrack.rs`: anchor candidates → around-hook all →
+- `desktop-core/src/viewtrack.rs`: anchor candidates → around-hook all →
   discovery (AnyView signature in `self`, ≥95/100 calls at one offset) → bounds
   discovery (root view's `(0,0,w,h)` quad, agreeing over 3 root samples) → per-frame
   (type, depth, rect) with cache-aware merging → `snapshot()` / `view_at()`.

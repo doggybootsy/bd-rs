@@ -1,6 +1,6 @@
 # crates/betterdiscord
 The BetterDiscord runtime core for Discord Phoenix, shared by
-`runtime-desktop` and `runtime-mobile`.
+`desktop-core` / `runtime-macos` and `runtime-mobile`.
 
 - `plugins`: sandboxed WASM plugin host (wasmi, ABI v1)
 - `log`: tracing to stderr + `BD_LOG_FILE`

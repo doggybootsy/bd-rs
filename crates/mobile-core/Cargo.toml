@@ -1,0 +1,13 @@
+[package]
+name = "mobile-core"
+description = "BetterDiscord mobile runtime core: stylesheets, the cached style compute and what a style asks of a view. Platform crates (runtime-mobile for iOS, runtime-android) build the tree from their views and apply looks."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+betterdiscord.workspace = true
+css = { path = "../css" }
+tracing.workspace = true
+devtools-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true

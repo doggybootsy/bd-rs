@@ -43,20 +43,7 @@ unsafe fn subviews(v: Id) -> Vec<Id> {
 	}
 }
 
-/// `navigation.server:8642` → name and index.
-fn id_part(id: &str) -> GpuiIdPart {
-	match id.rsplit_once(':') {
-		Some((name, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => GpuiIdPart {
-			name: Some(name.into()),
-			index: n.parse().ok(),
-			other: None,
-		},
-		_ => GpuiIdPart {
-			name: Some(id.into()),
-			..Default::default()
-		},
-	}
-}
+use mobile_core::inspector::id_part;
 
 unsafe fn ident(v: Id) -> Option<String> {
 	unsafe { objc::nsstring_to_string(msg!(v, "accessibilityIdentifier"; -> Id)).filter(|s| !s.is_empty()) }
@@ -282,17 +269,7 @@ pub unsafe fn style(key: u64) -> Value {
 						resolution: sc as f32,
 						..Default::default()
 					};
-					e.matched_rules_in(b.tree.node(i), &media)
-						.into_iter()
-						.map(|r| {
-							json!({
-								"selector": r.selector,
-								"sheet": r.sheet,
-								"specificity": [r.specificity.0, r.specificity.1, r.specificity.2],
-								"decls": r.decls.iter().map(|d| format!("{}: {}{}", d.name, d.value, if d.important { " !important" } else { "" })).collect::<Vec<_>>(),
-							})
-						})
-						.collect()
+					mobile_core::inspector::matched_rules(e, b.tree.node(i), &media)
 				}
 				None => vec![],
 			},
@@ -315,7 +292,7 @@ pub unsafe fn style(key: u64) -> Value {
 			.unwrap_or_default();
 		s.push(("attributes".into(), attrs.join(" ")));
 		s.push(("styled by bd".into(), format!("{}", STYLED.with(|m| m.borrow().contains_key(&k)))));
-		s.push(("style cached".into(), format!("{}", CACHE.with(|c| c.borrow().contains_key(&k)))));
+		s.push(("style cached".into(), format!("{}", CACHE.with(|c| c.borrow().contains(k)))));
 		json!({ "style": s.into_iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(), "rules": rules })
 	}
 }

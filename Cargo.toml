@@ -3,8 +3,12 @@ resolver = "3"
 exclude = ["plugins"]
 members = [
     "crates/betterdiscord",
-    "crates/runtime-desktop",
+    "crates/desktop-core",
+    "crates/mobile-core",
+    "crates/settings",
+    "crates/runtime-macos",
     "crates/runtime-mobile",
+    "crates/runtime-android",
     "crates/patcher",
     "crates/launcher",
     "crates/cli",
@@ -23,6 +27,8 @@ edition = "2024"
 
 [workspace.dependencies]
 betterdiscord = { path = "crates/betterdiscord" }
+desktop-core = { path = "crates/desktop-core" }
+mobile-core = { path = "crates/mobile-core" }
 patcher = { path = "crates/patcher" }
 devtools-protocol = { path = "crates/devtools-protocol" }
 libc = "0.2"

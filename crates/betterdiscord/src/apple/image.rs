@@ -105,7 +105,7 @@ pub struct Image {
 	/// Present even in stripped binaries.
 	pub function_starts: Vec<usize>,
 	/// Runtime address and size of the `LC_DYLD_EXPORTS_TRIE` payload
-	/// (mapped read-only in `__LINKEDIT`); see [`super::symbols`].
+	/// (mapped read-only in `__LINKEDIT`); see [`crate::symbols`].
 	pub exports_trie: Option<(usize, usize)>,
 }
 
@@ -222,7 +222,7 @@ impl Image {
 		}
 	}
 
-	/// The export trie bytes (see [`super::symbols::SymbolTable::from_trie`]).
+	/// The export trie bytes (see [`crate::symbols::SymbolTable::from_trie`]).
 	pub fn exports_trie_bytes(&self) -> Option<&'static [u8]> {
 		// SAFETY: __LINKEDIT of a loaded image stays mapped for its lifetime
 		self.exports_trie.map(|(a, n)| unsafe { std::slice::from_raw_parts(a as *const u8, n) })

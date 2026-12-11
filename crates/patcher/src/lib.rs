@@ -1,6 +1,8 @@
 //! Turn a stock Phoenix bundle into an isolated BetterDiscord copy.
 
+pub mod android;
 pub mod bake;
+pub mod elf;
 pub mod experiment;
 #[cfg(target_os = "macos")]
 pub mod gates;

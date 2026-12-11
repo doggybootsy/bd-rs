@@ -1,0 +1,21 @@
+[package]
+name = "runtime-android"
+description = "BetterDiscord runtime for Phoenix on Android: the .so loaded into Discord's app (leyline views)"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "betterdiscord_android"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+ctor.workspace = true
+libc.workspace = true
+jni = "0.21"
+mobile-core.workspace = true
+css = { path = "../css" }
+betterdiscord.workspace = true
+devtools-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

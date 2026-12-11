@@ -194,8 +194,12 @@ impl Target {
 	}
 }
 
-/// Whether a discovery file names a running process.
+/// Whether a discovery file names a running process (Android's: whether
+/// the adb bridge wrote it just now).
 fn live(path: &std::path::Path) -> bool {
+	if Target::of(path) == Target::Android {
+		return crate::android::fresh(path);
+	}
 	let Some(d) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
 		return false;
 	};

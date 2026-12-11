@@ -337,6 +337,11 @@ pub fn muted<R>(f: impl FnOnce() -> R) -> R {
 	f()
 }
 
+/// Whether this thread is inside [`muted`].
+pub fn is_muted() -> bool {
+	MUTED.with(|m| m.get()) != 0
+}
+
 #[inline]
 fn quiet(user: usize) -> bool {
 	user & HEARD_WHILE_MUTED == 0 && MUTED.with(|m| m.get()) != 0

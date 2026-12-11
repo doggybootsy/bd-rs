@@ -6,9 +6,9 @@ The runtime only serves it when `BD_INSPECTOR=1` (dev `Config.env` sets it).
 Architecture:
 - Protocol types: `crates/devtools-protocol` (NDJSON over 127.0.0.1, token from the
   discovery file `.../BetterDiscord Phoenix/inspector.json`, mode 600; first request `hello`).
-- Server: `crates/runtime-desktop/src/inspector.rs` (thread per connection; never touch
+- Server: `crates/desktop-core/src/inspector.rs` (thread per connection; never touch
   AppKit off-main — use `betterdiscord::apple::objc::on_main`).
-- macOS views: `runtime-desktop/src/macos/views.rs` (tree walk with depth/node caps,
+- macOS views: `runtime-macos/src/views.rs` (tree walk with depth/node caps,
   click-through highlight overlay `BDInspectorHighlightView` on the theme frame).
 - App: `crates/inspector` — bd_ui components in `ui/` (`.svelte`, Rust scripts; see
   docs/ui-framework.md), state + connection in `src/session.rs` (`Session` with `State`
@@ -34,7 +34,7 @@ Adding a method: add types to `devtools-protocol` (+ doc line in its header), ha
 `views::find`), never dereferenced. Report feature health via `betterdiscord::status::set`
 so it shows under Runtime → Hooks & features.
 
-Elements tab (Phoenix's real UI): `runtime-desktop/src/macos/elements.rs` reads the GPUI
+Elements tab (Phoenix's real UI): `runtime-macos/src/elements.rs` reads the GPUI
 tree through AccessKit's NSAccessibility bridge (`accessibilityChildren/Role/Label/Frame`,
 public API). AccessKit activates lazily: the **first** query returns a 2-node placeholder,
 later queries return the real tree (~200 nodes on the friends page, ~5 ms).

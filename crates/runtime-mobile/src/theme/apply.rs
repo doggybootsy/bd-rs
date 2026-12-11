@@ -351,7 +351,9 @@ unsafe fn capture(v: Id, layer: Id, key: usize, pw: &Wants, nw: &Wants) {
 			msg!(layer, "borderWidth"; -> f64),
 			msg!(layer, "shadowOpacity"; -> f32),
 			msg!(layer, "opacity"; -> f32),
-			msg!(layer, "isHidden"; -> bool),
+			// (a collapsed row's cell was hidden by UIKit from BD's layout
+			// answer, not by Phoenix)
+			msg!(layer, "isHidden"; -> bool) && !super::collapse::is_collapsed_cell(v),
 			msg!(layer, "zPosition"; -> f64),
 		);
 		with_styled(key, |s| {
@@ -607,7 +609,11 @@ pub unsafe fn phoenix_write(layer: usize, w: Write) -> Option<Write> {
 				Write::Opacity(v)
 			}),
 			(Role::Own, Write::Hidden(x)) => want.hidden.map(|v| {
-				o.hidden = Some(x);
+				// (UIKit hiding the cell of a row BD collapsed is BD's doing:
+				// kept as Phoenix's, the row stayed hidden once the rule went)
+				if !(x && unsafe { super::collapse::is_collapsed_cell(key as Id) }) {
+					o.hidden = Some(x);
+				}
 				Write::Hidden(v)
 			}),
 			(Role::Own, Write::ZPosition(x)) => want.z.map(|v| {

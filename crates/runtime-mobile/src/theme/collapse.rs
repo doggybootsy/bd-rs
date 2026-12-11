@@ -2,9 +2,9 @@
 //!
 //! Phoenix's lists are `UICollectionView`s laid out by its `RowLayout`
 //! (rows one under another, sized by Phoenix). Hiding a row's cell leaves
-//! its slot empty, so BD hooks the layout's answers: rows BD hid are left
-//! out, everything after them moves up by their height, and the content is
-//! that much shorter. Phoenix's own layout is left as it is.
+//! its slot empty, so BD hooks the layout's answers: rows BD hid get
+//! (almost) no height, everything after them moves up by theirs, and the
+//! content is that much shorter. Phoenix's own layout is left as it is.
 //!
 //! Which rows: each pass, the rows (cells, and the placeholders `tree`
 //! puts in for rows off screen) whose look hides them. A row on screen
@@ -111,6 +111,30 @@ pub unsafe fn update(seen: &[Seen]) {
 	}
 }
 
+/// Whether `v` is the cell of a row BD collapsed.
+pub unsafe fn is_collapsed_cell(v: Id) -> bool {
+	unsafe {
+		if v.is_null() || !msg!(v, "isKindOfClass:", objc::class("UICollectionViewCell") => Id; -> bool) {
+			return false;
+		}
+		let cv: Id = msg!(v, "superview"; -> Id);
+		if cv.is_null() || !msg!(cv, "isKindOfClass:", objc::class("UICollectionView") => Id; -> bool) {
+			return false;
+		}
+		let p: Id = msg!(cv, "indexPathForCell:", v => Id; -> Id);
+		if p.is_null() {
+			return false;
+		}
+		let row = (msg!(p, "section"; -> isize), msg!(p, "item"; -> isize));
+		COLLAPSED.with(|c| {
+			c.try_borrow()
+				.ok()
+				.and_then(|c| c.get(&(cv as usize)).map(|s| s.contains(&row)))
+				.unwrap_or(false)
+		})
+	}
+}
+
 unsafe fn row_exists(cv: Id, sec: isize, item: isize) -> bool {
 	unsafe { sec < msg!(cv, "numberOfSections"; -> isize) && item < msg!(cv, "numberOfItemsInSection:", sec => isize; -> isize) }
 }
@@ -140,7 +164,7 @@ unsafe fn collapsed_of(layout: Id) -> Option<Vec<(Row, CGRect)>> {
 /// How far up something laid out at `y` moves: the heights of the
 /// collapsed rows above it.
 fn shift_at(collapsed: &[(Row, CGRect)], y: f64) -> f64 {
-	collapsed.iter().filter(|(_, r)| r.y + r.h <= y + 0.5).map(|(_, r)| r.h).sum()
+	collapsed.iter().filter(|(_, r)| r.y + r.h <= y + 0.5).map(|(_, r)| r.h - LEFT).sum()
 }
 
 unsafe fn row_of(a: Id) -> Option<Row> {
@@ -170,6 +194,24 @@ unsafe fn moved(a: Id, dy: f64) -> Id {
 	}
 }
 
+/// How tall a collapsed row stays: not quite nothing, so UIKit still counts
+/// its cell as on screen (a row with no height meets no rect: UIKit put its
+/// cell aside, Phoenix's list kept it showing, and BD, finding no row for
+/// it, gave it its look back). BD's `display: none` hides the cell.
+const LEFT: f64 = 0.01;
+
+/// A collapsed row's attributes: (almost) no height, where the rows after
+/// it now start (`dy`: the collapsed rows above it).
+unsafe fn collapsed_attributes(a: Id, dy: f64) -> Id {
+	unsafe {
+		let c = moved(a, dy);
+		let mut r: CGRect = msg!(c, "frame"; -> CGRect);
+		r.h = LEFT;
+		let _: () = msg!(c, "setFrame:", r => CGRect; -> ());
+		c
+	}
+}
+
 type InRect = unsafe extern "C" fn(Id, Sel, CGRect) -> Id;
 type AtPath = unsafe extern "C" fn(Id, Sel, Id) -> Id;
 type Size = unsafe extern "C" fn(Id, Sel) -> CGSize;
@@ -191,12 +233,20 @@ unsafe extern "C" fn in_rect(this: Id, sel: Sel, rect: CGRect) -> Id {
 		let n: usize = msg!(all, "count"; -> usize);
 		for i in 0..n {
 			let a: Id = msg!(all, "objectAtIndex:", i => usize; -> Id);
-			if row_of(a).is_some_and(|r| collapsed.iter().any(|(c, _)| *c == r)) {
-				continue;
-			}
 			let r: CGRect = msg!(a, "frame"; -> CGRect);
 			let dy = shift_at(&collapsed, r.y);
 			let y = r.y - dy;
+			// (a collapsed row stays in, with no height and hidden, where the
+			// rows after it now start: left out, UIKit counted its cell as
+			// off screen but left it showing, with no index path, so the
+			// next pass found no row there and gave the cell its look back)
+			if row_of(a).is_some_and(|r| collapsed.iter().any(|(c, _)| *c == r)) {
+				if y < rect.y || y > rect.y + rect.h {
+					continue;
+				}
+				let _: () = msg!(out, "addObject:", collapsed_attributes(a, dy) => Id; -> ());
+				continue;
+			}
 			if y + r.h < rect.y || y > rect.y + rect.h {
 				continue;
 			}
@@ -218,13 +268,7 @@ unsafe extern "C" fn at_path(this: Id, sel: Sel, path: Id) -> Id {
 		let r: CGRect = msg!(a, "frame"; -> CGRect);
 		let dy = shift_at(&collapsed, r.y);
 		if row_of(a).is_some_and(|row| collapsed.iter().any(|(c, _)| *c == row)) {
-			// (no height, where the rows after it now start)
-			let c = moved(a, dy);
-			let mut r: CGRect = msg!(c, "frame"; -> CGRect);
-			r.h = 0.0;
-			let _: () = msg!(c, "setFrame:", r => CGRect; -> ());
-			let _: () = msg!(c, "setHidden:", true => bool; -> ());
-			return c;
+			return collapsed_attributes(a, dy);
 		}
 		if dy != 0.0 { moved(a, dy) } else { a }
 	}
@@ -234,7 +278,7 @@ unsafe extern "C" fn content_size(this: Id, sel: Sel) -> CGSize {
 	let f: Size = unsafe { std::mem::transmute(CONTENT_SIZE.load(Ordering::Acquire)) };
 	let mut s = unsafe { f(this, sel) };
 	if let Some(collapsed) = unsafe { collapsed_of(this) } {
-		s.h = (s.h - collapsed.iter().map(|(_, r)| r.h).sum::<f64>()).max(0.0);
+		s.h = (s.h - collapsed.iter().map(|(_, r)| r.h - LEFT).sum::<f64>()).max(0.0);
 	}
 	s
 }

@@ -26,24 +26,22 @@ mod apply;
 mod collapse;
 mod hooks;
 pub(crate) mod inspect;
-mod look;
 mod reflow;
 mod text;
 mod tree;
 
-use bd_css::selector::PseudoElement;
-use bd_css::{ComputedStyle, MediaContext, Origin, Platform, StyleEngine};
+use bd_css::{MediaContext, Platform};
 use betterdiscord::apple::objc::{self, Id};
 use betterdiscord::msg;
-use look::{Look, TextLook};
+use look::Look;
+use mobile_core::look;
+use mobile_core::sheets::{self, ENGINE};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Swift class names of the host's views start with this.
 pub(crate) const HOST: &str = "_TtC14LibdiscordHost";
@@ -56,35 +54,17 @@ pub(crate) struct Styled {
 	pub kind: tree::Kind,
 }
 
-/// Last pass's style of a view, reused while its signature and the sheets
-/// stay the same.
-struct Cached {
-	sig: u64,
-	generation: u64,
-	style: Rc<ComputedStyle>,
-	/// its text properties' raw values, and those a rule set
-	text_raw: TextLook,
-	text_set: TextLook,
-	look: Look,
-}
-
 thread_local! {
 	/// Styled views (main thread), by address
 	pub(crate) static STYLED: RefCell<HashMap<usize, Styled>> = RefCell::new(HashMap::new());
 	/// BD itself is writing (not Phoenix): what's set isn't Phoenix's own
 	pub(crate) static AT_WRITE: Cell<bool> = const { Cell::new(false) };
 	/// Every host view's style from the last pass, by address
-	static CACHE: RefCell<HashMap<usize, Cached>> = RefCell::new(HashMap::new());
+	static CACHE: RefCell<mobile_core::style::Cache> = RefCell::new(Default::default());
 	/// The media the cache was worked out for (width, height, scale)
 	static MEDIA: Cell<(f64, f64, f64)> = const { Cell::new((0.0, 0.0, 0.0)) };
 }
 
-static ENGINE: Mutex<Option<StyleEngine>> = Mutex::new(None);
-/// Bumped when the sheets change (cached styles are stale)
-static GENERATION: AtomicU64 = AtomicU64::new(1);
-/// (file, modified) of every sheet styles came from
-static SOURCES: Mutex<Vec<(PathBuf, Option<SystemTime>)>> = Mutex::new(Vec::new());
-static HAS_SHEET: AtomicBool = AtomicBool::new(false);
 /// A pass is wanted before the next frame
 static DIRTY: AtomicBool = AtomicBool::new(false);
 /// A newer copy of BD styles now (while developing): this one does nothing
@@ -101,7 +81,7 @@ pub fn bd_dir() -> Option<PathBuf> {
 }
 
 fn has_sheet() -> bool {
-	HAS_SHEET.load(Ordering::Acquire) && !STOPPED.load(Ordering::Acquire)
+	sheets::has_sheet() && !STOPPED.load(Ordering::Acquire)
 }
 
 /// Style before the next frame (waking the main thread if it's idle).
@@ -139,24 +119,32 @@ pub fn start() {
 		.spawn(|| {
 			// (Phoenix's framework is loaded after launch, and only when the
 			// app runs Phoenix)
+			// (polled often: until the hooks are in, Phoenix shows its own look)
 			while objc::class(&format!("{HOST}7BoxView")).is_null() {
-				std::thread::sleep(Duration::from_millis(200));
+				std::thread::sleep(Duration::from_millis(10));
 			}
 			// (a newer copy of BD loaded into the same process, while
 			// developing: the newest one styles, older ones stop)
 			static MINE: u8 = 0;
 			let me = format!("{:p}", &MINE);
+			let older = std::env::var_os("BD_THEME_OWNER").is_some();
 			// SAFETY: a string variable only BD reads
 			unsafe { std::env::set_var("BD_THEME_OWNER", &me) };
 			// (an older copy notices within a second and puts Phoenix's look
-			// back first: what this one finds is then Phoenix's own)
-			std::thread::sleep(Duration::from_millis(1500));
+			// back first: what this one finds is then Phoenix's own. Only
+			// then: on launch there is none, and waiting showed Phoenix's look)
+			if older {
+				std::thread::sleep(Duration::from_millis(1500));
+			}
 			reload_if_changed();
 			objc::on_main(|| unsafe {
 				hooks::install();
 				collapse::install();
 				reflow::install();
 				observe_run_loop();
+				// (what's on screen already: styled now, not when it next lays
+				// out or at the next full pass)
+				pass(true);
 			});
 			tracing::info!(target: "bd::theme", dir = ?bd_dir(), "theming Phoenix's views");
 			let mut ticks = 0u64;
@@ -230,96 +218,17 @@ unsafe fn observe_run_loop() {
 
 // ------------------------------------------------------------------ sheets
 
-fn sheet_files() -> Vec<(Origin, String, PathBuf)> {
-	let Some(dir) = bd_dir() else { return vec![] };
-	let mut v: Vec<(Origin, String, PathBuf)> = betterdiscord::themes::scan(&dir.join("themes"))
-		.into_iter()
-		.filter(|t| t.enabled)
-		.map(|t| {
-			let p = dir.join("themes").join(&t.file);
-			(Origin::Theme, t.file, p)
-		})
-		.collect();
-	v.push((Origin::Custom, "custom.css".into(), dir.join("custom.css")));
-	v
-}
-
-/// Each sheet's errors from its last load (by file name)
-static ERRORS: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
-
-/// The errors of a sheet (`custom.css` or a theme's file).
-pub fn sheet_errors(name: &str) -> Vec<String> {
-	ERRORS
-		.lock()
-		.ok()
-		.and_then(|e| e.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()))
-		.unwrap_or_default()
-}
-
-/// Load the sheets again now (a theme switched on or off).
-pub fn reload_now() {
-	if let Ok(mut s) = SOURCES.lock() {
-		s.clear();
-	}
-	reload_if_changed();
-}
-
-/// The inspector's live edit: saved as `custom.css` and styled with now.
-/// Returns the sheet's errors.
-pub fn set_custom(css: &str) -> Vec<String> {
-	let Some(dir) = bd_dir() else {
-		return vec!["no BetterDiscord folder".into()];
-	};
-	let p = dir.join("custom.css");
-	if std::fs::read_to_string(&p).ok().as_deref() != Some(css) {
-		let _ = std::fs::write(&p, css);
-	}
-	reload_now();
-	sheet_errors("custom.css")
+/// The sheets were loaded again elsewhere (the inspector): style with them.
+pub fn restyle() {
+	dirty();
 }
 
 fn reload_if_changed() {
-	let files = sheet_files();
-	let stamps: Vec<(PathBuf, Option<SystemTime>)> = files
-		.iter()
-		.map(|(_, _, p)| (p.clone(), std::fs::metadata(p).and_then(|m| m.modified()).ok()))
-		.collect();
+	if let Some(d) = bd_dir()
+		&& sheets::reload_if_changed(&d)
 	{
-		let Ok(mut s) = SOURCES.lock() else { return };
-		if *s == stamps {
-			return;
-		}
-		*s = stamps;
+		dirty();
 	}
-	let mut e = StyleEngine::new();
-	let mut any = false;
-	let mut errors = vec![];
-	for (origin, name, p) in &files {
-		let Ok(css) = std::fs::read_to_string(p) else { continue };
-		if css.trim().is_empty() {
-			errors.push((name.clone(), vec![]));
-			continue;
-		}
-		any = true;
-		let (_, errs) = e.add_sheet(*origin, name, &css);
-		for er in &errs {
-			tracing::warn!(target: "bd::theme", sheet = %name, "{}:{}: {}", er.line, er.column, er.message);
-		}
-		errors.push((
-			name.clone(),
-			errs.iter().map(|er| format!("{}:{}: {}", er.line, er.column, er.message)).collect(),
-		));
-	}
-	if let Ok(mut g) = ERRORS.lock() {
-		*g = errors;
-	}
-	tracing::info!(target: "bd::theme", sheets = files.len(), any, "stylesheets loaded");
-	if let Ok(mut g) = ENGINE.lock() {
-		*g = any.then_some(e);
-	}
-	GENERATION.fetch_add(1, Ordering::AcqRel);
-	HAS_SHEET.store(any, Ordering::Release);
-	dirty();
 }
 
 // ------------------------------------------------------------------ the pass
@@ -339,7 +248,6 @@ unsafe fn pass(full: bool) {
 	};
 	let b = unsafe { tree::build() };
 	let t_build = t0.elapsed();
-	let mut t_pseudo = Duration::ZERO;
 	let media = MediaContext {
 		platform: Platform::Ios,
 		coarse_pointer: true,
@@ -355,74 +263,13 @@ unsafe fn pass(full: bool) {
 		e.set_media(media.clone());
 		full = true;
 	}
-	let e: &StyleEngine = e;
-	let generation = GENERATION.load(Ordering::Acquire);
-	let pseudo = e.has_pseudo_rules();
+	let e: &bd_css::StyleEngine = e;
+	let keys: Vec<usize> = b.nodes.iter().map(|n| n.key).collect();
+	let kinds: Vec<tree::Kind> = b.nodes.iter().map(|n| n.kind).collect();
 	let n = b.nodes.len();
-	let mut styles: Vec<Rc<ComputedStyle>> = Vec::with_capacity(n);
-	let mut raws: Vec<TextLook> = Vec::with_capacity(n);
-	let mut sets: Vec<TextLook> = Vec::with_capacity(n);
-	let mut looks: Vec<Look> = Vec::with_capacity(n);
-	let mut computed = 0usize;
-	CACHE.with(|c| {
-		let mut cache = c.borrow_mut();
-		for i in 0..n {
-			let key = b.nodes[i].key;
-			let sig = b.sigs[i];
-			if !full
-				&& let Some(c) = cache.get(&key)
-				&& c.sig == sig
-				&& c.generation == generation
-			{
-				styles.push(c.style.clone());
-				raws.push(c.text_raw.clone());
-				sets.push(c.text_set.clone());
-				looks.push(c.look.clone());
-				continue;
-			}
-			computed += 1;
-			let pi = b.tree.nodes[i].parent();
-			let parent = pi.map(|p| &*styles[p]);
-			let s = e.compute_in(b.tree.node(i), parent, &media);
-			let ctx = e.length_ctx(&s);
-			let raw = look::text_values(&s, &ctx);
-			let set = look::text_set(&raw, pi.map(|p| &raws[p]), pi.map(|p| &sets[p]));
-			let kind = b.nodes[i].kind;
-			let text = if matches!(kind, tree::Kind::Text | tree::Kind::Input) {
-				set.clone()
-			} else {
-				TextLook::default()
-			};
-			let mut look = look::box_look(&s, &ctx, text);
-			if pseudo {
-				let tp = Instant::now();
-				for (pe, after) in [(PseudoElement::Before, false), (PseudoElement::After, true)] {
-					if let Some(ps) = e.compute_pseudo_in(b.tree.node(i), pe, &s, &media)
-						&& let Some(g) = look::generated(e, &ps, after)
-					{
-						look.generated.push(g);
-					}
-				}
-				t_pseudo += tp.elapsed();
-			}
-			let s = Rc::new(s);
-			cache.insert(
-				key,
-				Cached {
-					sig,
-					generation,
-					style: s.clone(),
-					text_raw: raw.clone(),
-					text_set: set.clone(),
-					look: look.clone(),
-				},
-			);
-			styles.push(s);
-			raws.push(raw);
-			sets.push(set);
-			looks.push(look);
-		}
-	});
+	let st = CACHE.with(|c| c.borrow_mut().compute(e, &b.tree, &keys, &kinds, &b.sigs, &media, full));
+	let (looks, computed) = (st.looks, st.computed);
+	let t_pseudo = st.pseudo;
 	drop(g);
 	let t_compute = t0.elapsed();
 	if !full && computed > 0 {
@@ -456,7 +303,7 @@ unsafe fn pass(full: bool) {
 	unsafe { reflow::update(&hidden) };
 	// (views gone from the windows: Phoenix's look back on them, and forget
 	// them)
-	CACHE.with(|c| c.borrow_mut().retain(|k, _| seen.contains(k)));
+	CACHE.with(|c| c.borrow_mut().retain(&seen));
 	let gone: Vec<(usize, tree::Kind)> = STYLED.with(|m| m.borrow().iter().filter(|(k, _)| !seen.contains(k)).map(|(k, s)| (*k, s.kind)).collect());
 	for (k, kind) in gone {
 		unsafe { apply::apply(k as Id, kind, &Look::default()) };

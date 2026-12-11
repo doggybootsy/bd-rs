@@ -973,7 +973,7 @@ fn match_functions(old: &Funcs, new: &Funcs) -> HashMap<usize, (usize, How)> {
 	m.map
 }
 
-/// Names the runtime hooks by (`runtime-desktop/src/macos/gpuitree.rs`),
+/// Names the runtime hooks by (`desktop-core/src/gpuitree.rs`),
 /// reported one by one. Keep in step with it.
 const KEY_NAMES: &[&str] = &[
 	"<gpui::window::Window>::draw",

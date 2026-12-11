@@ -1,7 +1,7 @@
 //! BetterDiscord runtime core.
 //!
-//! This crate is linked into the platform runtimes (`runtime-desktop`,
-//! `runtime-mobile`). It must never contain hardcoded addresses or offsets
+//! This crate is linked into the platform runtimes (`desktop-core` /
+//! `runtime-macos`, `runtime-mobile`). It must never contain hardcoded addresses or offsets
 //! into Phoenix: everything is located at runtime from stable anchors
 //! (exported/imported symbols, ObjC class names, string literals, function
 //! starts), so a new Phoenix build keeps working as long as the anchors exist.
@@ -11,7 +11,11 @@ pub mod log;
 pub mod netpolicy;
 pub mod plugins;
 pub mod scan;
+pub mod settings;
 pub mod status;
+/// Rust symbol names from an export trie (Mach-O's own, or one `bd symbols`
+/// made): plain parsing, the same on every platform.
+pub mod symbols;
 pub mod themes;
 
 #[cfg(target_arch = "aarch64")]

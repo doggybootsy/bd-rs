@@ -11,6 +11,7 @@ crate-type = ["cdylib", "staticlib"]
 [dependencies]
 betterdiscord.workspace = true
 css = { path = "../css" }
+mobile-core.workspace = true
 devtools-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true

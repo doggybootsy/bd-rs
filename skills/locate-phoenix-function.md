@@ -16,7 +16,7 @@ Source-file paths (`.../gpui-pre-macos/src/window.rs`) narrow down the area but 
 referenced by many functions (panic locations).
 
 ## 2. Resolve at runtime
-`runtime-desktop/src/macos/gpui.rs::functions_referencing(&Image::main(), anchor)`:
+`runtime-macos/src/gpui.rs::functions_referencing(&Image::main(), anchor)`:
 1. find the literal in `__TEXT` (non-code) sections
 2. xref with `arm64::find_code_refs_in(code, base, lit-16 .. lit+1)` — the range is
    needed because rustc's **inline fmt templates** put a length byte (and possibly a

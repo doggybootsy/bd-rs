@@ -1,0 +1,26 @@
+[package]
+name = "runtime-macos"
+description = "BetterDiscord desktop runtime for macOS: the dylib injected into Discord Phoenix (AppKit + Mach-O side of desktop-core)"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "betterdiscord_desktop"
+crate-type = ["cdylib"]
+
+[dependencies]
+desktop-core.workspace = true
+rustc-hash = "2.1"
+betterdiscord.workspace = true
+ctor.workspace = true
+tracing.workspace = true
+libc.workspace = true
+devtools-protocol.workspace = true
+css = { path = "../css" }
+serde_json.workspace = true
+serde.workspace = true
+
+core-foundation-sys.workspace = true
+
+[features]
+macos-disable-keychain = []
