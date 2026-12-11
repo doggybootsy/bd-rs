@@ -3334,6 +3334,7 @@ dependencies = [
  "betterdiscord",
  "brotli-decompressor",
  "clap",
+ "css",
  "devtools-protocol",
  "libc",
  "patcher",

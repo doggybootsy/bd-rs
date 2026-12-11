@@ -1,9 +1,11 @@
+#[cfg(windows)]
+mod frame_theme;
+#[cfg(windows)]
+mod inspector;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(windows, all(test, not(target_os = "macos"))))]
 mod package;
-#[cfg(windows)]
-mod inspector;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]

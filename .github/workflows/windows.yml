@@ -13,6 +13,8 @@ on:
       - 'plugins/**'
       - 'Cargo.*'
       - 'scripts/test-windows.ps1'
+      - 'scripts/try-nocturne.cmd'
+      - 'themes/nocturne.theme.css'
       - '.github/workflows/windows.yml'
 
 permissions:
@@ -42,6 +44,7 @@ jobs:
         run: |
           New-Item -ItemType Directory kit
           Copy-Item target/${{ matrix.target }}/release/BetterDiscord.exe, target/${{ matrix.target }}/release/bd-inspector.exe, plugins/target/wasm32-unknown-unknown/release/hello.wasm, scripts/test-windows.ps1 -Destination kit
+          Copy-Item themes/nocturne.theme.css, scripts/try-nocturne.cmd -Destination kit
       - uses: actions/upload-artifact@v4
         with:
           name: betterdiscord-windows-${{ matrix.arch }}

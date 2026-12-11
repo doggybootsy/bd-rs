@@ -31,10 +31,17 @@ struct Args {
 	/// Keep the executable cache, data, plugins and logs in this directory.
 	#[arg(long, value_name = "DIRECTORY")]
 	profile: Option<PathBuf>,
+	/// Show the CSS frame on the active installed Phoenix window until Ctrl+C or Phoenix exits.
+	#[arg(long, value_name = "CSS_FILE", conflicts_with_all = ["launch", "prepare", "profile", "inspector"])]
+	frame_theme: Option<PathBuf>,
 }
 
 pub fn run() -> Result<ExitCode> {
 	let args = Args::parse();
+	if let Some(path) = args.frame_theme {
+		super::frame_theme::run(&path, args.pid)?;
+		return Ok(ExitCode::SUCCESS);
+	}
 	let (local, profile) = match args.profile {
 		Some(p) => {
 			let p = std::path::absolute(p)?;

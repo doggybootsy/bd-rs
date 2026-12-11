@@ -43,6 +43,12 @@
    Desktop
    ====================================================================== */
 
+@media (platform: windows) {
+	#bd-window-frame {
+		border: 4px solid var(--nt-accent);
+	}
+}
+
 @media (platform: desktop) {
 	/* ---- the window: the darkest surface, behind everything ----------- */
 

@@ -4,6 +4,8 @@ This should work on all platforms (Windows x64/arm64, Linux x64/arm64, macOS arm
 
 Windows implementation and acceptance criteria are tracked in [the Windows plan](docs/windows.md).
 
+The current Windows milestone is Nocturne on the x64 Phoenix window frame. Verify the visible outline, normal window interaction, and removal with Phoenix still open. Native ARM64 testing is deferred.
+
 Each desktop platform will basically be a wrapper for that calls Discord Phoenix. But it will act like its not the original phoenix instance.
 Or atleast macOS
 

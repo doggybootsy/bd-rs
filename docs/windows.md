@@ -2,6 +2,17 @@
 
 The target is BetterDiscord inside Discord Phoenix on Windows x64 and ARM64. This branch provides a launcher, the WASM plugin lifecycle, and an inspector connection for Windows.
 
+## Try the Nocturne frame on Windows x64
+
+1. Open the installed Phoenix app and leave its main window visible. Its login screen works too.
+2. Extract the x64 test kit and double-click `try-nocturne.cmd`.
+3. Click Phoenix. A four-pixel periwinkle outline should appear around its active window. Move or resize the window to see the outline follow it.
+4. Switch to another app to hide the outline, then click Phoenix to show it again. Close the Nocturne console to turn the theme off. Phoenix can stay open.
+
+The command in the kit is `BetterDiscord.exe --frame-theme nocturne.theme.css`. It also accepts `--pid <number>` if you have several Phoenix instances. To try a different color, edit `--nt-accent` in the extracted CSS file and restart the command.
+
+The launcher uses the BD CSS engine to resolve a single `#bd-window-frame` node. The rule accepts a uniform solid border with a width in CSS pixels and a color. BD draws four click-through strips along the visible edges of Phoenix and scales the width for the monitor. This milestone covers the window frame. Chat and sidebar rules still require renderer integration.
+
 ## Implementation plan
 
 1. Acquire the official stable Phoenix package for each CPU. Verify the download against Discord's manifest, publish complete builds into a per-user cache, and support subsequent offline launches.
@@ -45,6 +56,8 @@ If a launcher already shows `Windows inspector listening`, leave it open and run
 To inspect the hello plugin after a smoke test, reuse the profile path printed by the script. In the first terminal run `.\BetterDiscord.exe --inspector --profile 'C:\path to\test profile'`. In the second run `.\bd-inspector.exe 'C:\path to\test profile\inspector.json'`.
 
 ## Verification
+
+The x64 frame test ran under Wine against a separate Win32 test window. The packaged launcher drew Nocturne's `#7b8cff` on all four edges, left the center visible, and passed a mouse click through the border. The outline followed moves and resizes, disappeared on minimize or focus loss, and returned on restore and focus. Stopping the launcher removed the outline while the test window stayed open. A live check of the frame on Windows Phoenix is pending.
 
 On 2026-12-11 the two-launch test passed on native Windows x64. Package preparation selected stable 2.0.101321. The launcher observed two separate sessions of the installed Phoenix. The hello plugin received window events, stopped on each exit, and persisted launch counts 1 and 2.
 
