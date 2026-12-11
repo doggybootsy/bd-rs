@@ -1,0 +1,51 @@
+/**
+ * Native bridge (bundled, always loaded before the user's themes).
+ *
+ * Web themes target Discord's DOM, which Phoenix does not have, so their selectors
+ * match nothing here. Their settings do carry over: this sheet reads the custom
+ * properties well-known themes expose on :root and applies them to the palette
+ * ids the runtime paints. A rule only takes effect when the theme defines the
+ * variable it reads.
+ */
+
+@media (platform: desktop) {
+	/* Accent: ClearVision's --main-color, else Discord+'s accent hue/saturation/lightness. */
+	#accent,
+	#accent-soft,
+	#mention-bar,
+	#overlay-light,
+	#overlay,
+	#ch-wrap:selected {
+		background-color: var(--main-color, hsl(var(--dplus-accent-color-hue), var(--dplus-accent-color-saturation), var(--dplus-accent-color-lightness)));
+	}
+
+	#ch-wrap:hover {
+		background-color: var(--hover-color);
+	}
+
+	/* Discord+: backgrounds from its background hue. */
+	#bg-tertiary,
+	#root {
+		background-color: hsl(var(--dplus-background-color-hue), 25%, 6%);
+	}
+
+	#bg-primary,
+	#sidebar-nav,
+	#members-list,
+	#chat-messages-section {
+		background-color: hsl(var(--dplus-background-color-hue), 22%, 10%);
+	}
+
+	#bg-secondary,
+	#bg-profile,
+	#composer-field,
+	#user-panels {
+		background-color: hsl(var(--dplus-background-color-hue), 20%, 14%);
+	}
+
+	#bg-floating,
+	#bg-menu,
+	#bg-profile-card {
+		background-color: hsl(var(--dplus-background-color-hue), 20%, 18%);
+	}
+}

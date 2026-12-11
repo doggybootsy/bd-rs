@@ -30,17 +30,17 @@ fn sub(i: &mut Parser, vars: &BTreeMap<String, String>, out: &mut String) -> Res
 					if !name.starts_with("--") {
 						return Err(cssparser::ParseError::<()>::custom(()));
 					}
-					let fallback = if i.try_parse(|i| i.expect_comma()).is_ok() {
+					let has_fallback = i.try_parse(|i| i.expect_comma()).is_ok();
+					if let Some(v) = vars.get(&name) {
+						// The fallback is not evaluated when the variable exists.
+						while i.next_including_whitespace_and_comments().is_ok() {}
+						out.push_str(v);
+					} else if has_fallback {
 						let mut fb = String::new();
 						sub(i, vars, &mut fb).map_err(|_| cssparser::ParseError::<()>::custom(()))?;
-						Some(fb)
+						out.push_str(fb.trim());
 					} else {
-						None
-					};
-					match (vars.get(&name), fallback) {
-						(Some(v), _) => out.push_str(v),
-						(None, Some(fb)) => out.push_str(fb.trim()),
-						(None, None) => return Err(cssparser::ParseError::<()>::custom(())),
+						return Err(cssparser::ParseError::<()>::custom(()));
 					}
 					Ok(())
 				});

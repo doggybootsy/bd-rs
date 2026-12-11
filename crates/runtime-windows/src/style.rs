@@ -41,6 +41,9 @@ static STYLER: Mutex<Option<Styler>> = Mutex::new(None);
 /// The shipped Nocturne, used when the themes folder has none.
 const BUNDLED: &str = include_str!("../../../themes/nocturne-native.theme.css");
 
+/// Maps well-known web themes' settings (ClearVision, Discord+) onto the painted palette.
+const BRIDGE: &str = include_str!("../../../themes/native-bridge.css");
+
 fn themes_dir() -> Option<PathBuf> {
 	std::env::var_os("BD_THEMES_DIR")
 		.map(PathBuf::from)
@@ -67,6 +70,7 @@ fn new_engine() -> StyleEngine {
 		resolution: 1.0,
 		..Default::default()
 	});
+	engine.add_sheet(Origin::Theme, "native-bridge (bundled)", BRIDGE);
 	engine
 }
 
@@ -170,7 +174,10 @@ pub fn node_style(id: &'static str, state: u32) -> Option<RowStyle> {
 
 fn compute(engine: &StyleEngine, id: &str, state: u32) -> Option<RowStyle> {
 	let mut tree = OwnedTree::default();
-	let root = tree.add(None, NodeData::new("div"));
+	let mut root_data = NodeData::new("div");
+	// Web themes scope their settings to Discord's theme class.
+	root_data.classes = vec!["theme-dark".into()];
+	let root = tree.add(None, root_data);
 	let mut data = NodeData::new("div");
 	data.id = Some(id.into());
 	data.state = state;

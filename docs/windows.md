@@ -118,3 +118,7 @@ Phoenix draws almost everything from a small palette, so a quad that is not a su
 ### Map mode
 
 To find out what a quad is, create `%LOCALAPPDATA%\BetterDiscord Phoenix\logs\quad-map.flag`. The runtime checks for it every 2 seconds and paints every quad a distinct colour keyed by its geometry, logging `map #N #hex x y w h was hsla ... radius ...` to `d3d-sniff.log`. Delete the flag to go back to the theme. The flag file is used because environment variables set by the launcher do not reach an already running Phoenix.
+
+## Web themes (native bridge)
+
+Web themes such as ClearVision and Discord+ target Discord's DOM, which Phoenix does not have, so their selectors match nothing. `themes/native-bridge.css` is always loaded before the user's themes and reads their well-known settings instead: `--main-color` and `--hover-color` (ClearVision) and the `--dplus-*` accent and background hues (Discord+, scoped to `.theme-dark`, which the runtime's root node carries). A bridge rule only applies when the theme defines the variable it reads. Remote `@import`s are not followed and background images are not supported.

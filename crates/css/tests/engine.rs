@@ -602,6 +602,40 @@ fn nocturne_native_separates_hover_from_selected() {
 	assert_eq!(bg(&style_of(&e, &t, row)), Some(&rgb(0x2e, 0x3a, 0x6b)));
 }
 
+fn bridge_bg(theme: &str, id: &'static str, state: u32) -> Option<Value> {
+	let mut t = Tree::default();
+	let root = t.add(None, "div", |d| d.classes = vec!["theme-dark"]);
+	let n = t.add(Some(root), "div", |d| d.id = Some(id));
+	t.0[n].state = state;
+	let mut e = StyleEngine::new();
+	e.set_media(MediaContext {
+		platform: Platform::Windows,
+		..Default::default()
+	});
+	e.add_sheet(Origin::Theme, "bridge", include_str!("../../../themes/native-bridge.css"));
+	e.add_sheet(Origin::Theme, "user", theme);
+	bg(&style_of(&e, &t, n)).cloned()
+}
+
+#[test]
+fn bridge_reads_clearvision_settings() {
+	let cv = ":root { --main-color: #2780e6; --hover-color: #1e63b3; }";
+	assert_eq!(bridge_bg(cv, "accent", 0), Some(rgb(0x27, 0x80, 0xe6)));
+	assert_eq!(bridge_bg(cv, "ch-wrap", ElementState::HOVER), Some(rgb(0x1e, 0x63, 0xb3)));
+	assert_eq!(bridge_bg(cv, "bg-primary", 0), None);
+}
+
+#[test]
+fn bridge_reads_discord_plus_settings() {
+	let dp = ":root { --dplus-accent-color-hue: 320; --dplus-accent-color-saturation: 60%; --dplus-accent-color-lightness: 31%; --dplus-background-color-hue: 320; }";
+	let accent = bridge_bg(dp, "accent", 0);
+	assert!(accent.is_some(), "{accent:?}");
+	assert!(bridge_bg(dp, "bg-primary", 0).is_some());
+	assert_eq!(bridge_bg("", "accent", 0), None);
+	let scoped = bridge_bg(".theme-dark { --dplus-accent-color-hue: 320; --dplus-accent-color-saturation: 60%; --dplus-accent-color-lightness: 31%; }", "accent", 0);
+	assert_eq!(scoped, accent);
+}
+
 // ------------------------------------------------------------------ node styles as attributes
 
 #[test]
