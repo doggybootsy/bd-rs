@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod controls;
+#[cfg(windows)]
 mod frame_theme;
 #[cfg(windows)]
 mod inspector;

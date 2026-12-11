@@ -68,3 +68,5 @@ The graphical inspector also passed its native Windows x64 check. The user opene
 Both Windows architectures cross-compiled, and the installer hash-checked and unpacked both official packages on Linux. The x64 inspector connection was tested under Wine with a Win32 test application. The inspector returned the parent and child window, streamed plugin logs and toggled the hello plugin live. A separate Wine test confirmed that starting a managed copy with a different existing `discord://` registration fails and leaves that registration intact.
 
 The Win32 window tree is available outside the renderer. In-client CSS, GPUI element inspection, per-frame plugin events and embedded settings still need a Windows renderer integration. A live Phoenix session on native Windows ARM64 is pending verification.
+
+The x64 kit also includes `pick-channel.cmd`. It runs `BetterDiscord.exe --pick-control` and reports the Windows UI Automation control types and sizes at a point inside the Phoenix window. The picker cross-compiles for x64. Its ability to identify an actual Phoenix channel row still needs verification.

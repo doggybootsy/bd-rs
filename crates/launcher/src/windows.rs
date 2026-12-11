@@ -34,10 +34,17 @@ struct Args {
 	/// Show the CSS frame on the active installed Phoenix window until Ctrl+C or Phoenix exits.
 	#[arg(long, value_name = "CSS_FILE", conflicts_with_all = ["launch", "prepare", "profile", "inspector"])]
 	frame_theme: Option<PathBuf>,
+	/// Identify the Phoenix accessibility control under the pointer and its ancestors.
+	#[arg(long, conflicts_with_all = ["launch", "prepare", "profile", "inspector", "frame_theme"])]
+	pick_control: bool,
 }
 
 pub fn run() -> Result<ExitCode> {
 	let args = Args::parse();
+	if args.pick_control {
+		super::controls::pick(args.pid)?;
+		return Ok(ExitCode::SUCCESS);
+	}
 	if let Some(path) = args.frame_theme {
 		super::frame_theme::run(&path, args.pid)?;
 		return Ok(ExitCode::SUCCESS);
