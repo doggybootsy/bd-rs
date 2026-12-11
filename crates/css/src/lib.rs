@@ -7,6 +7,7 @@
 
 pub mod a11y;
 pub mod cascade;
+pub mod convert;
 pub mod element;
 pub mod live;
 pub mod media;

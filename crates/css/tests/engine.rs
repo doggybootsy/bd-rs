@@ -828,3 +828,36 @@ fn has_child_id_hides_only_its_own_box() {
 	assert_eq!(nitro.get(P::Display), Some(&Value::Keyword("none")));
 	assert_ne!(shop.get(P::Display), Some(&Value::Keyword("none")), "shop box stays");
 }
+
+#[test]
+fn convert_turns_a_web_palette_into_a_native_theme() {
+	let web = ".theme-dark { --background-primary: #101820; --background-secondary: rgba(0, 0, 0, 0.5); --brand-experiment: hsl(200, 80%, 50%); --background-modifier-hover: rgba(255, 255, 255, 0.1); }
+	.chatContent_a { background: red; }";
+	let c = bd_css::convert::convert(web, "Fixture");
+	assert!(c.css.contains("#chat-messages-section"), "{}", c.css);
+	assert!(c.css.contains("#101820"));
+	assert!(c.report.iter().any(|l| l.contains("--background-secondary is translucent")), "{:?}", c.report);
+	assert!(c.report.iter().any(|l| l.contains("no window colour")));
+
+	let mut t = Tree::default();
+	let root = t.add(None, "div", |_| {});
+	let chat = t.add(Some(root), "div", |d| d.id = Some("bg-primary"));
+	let hover = t.add(Some(root), "div", |d| {
+		d.id = Some("ch-wrap");
+		d.state = ElementState::HOVER;
+	});
+	let mut e = StyleEngine::new();
+	e.set_media(MediaContext {
+		platform: Platform::Windows,
+		..Default::default()
+	});
+	e.add_sheet(Origin::Theme, "converted", &c.css);
+	assert_eq!(bg(&style_of(&e, &t, chat)), Some(&rgb(0x10, 0x18, 0x20)));
+	assert!(bg(&style_of(&e, &t, hover)).is_some());
+}
+
+#[test]
+fn convert_reports_themes_without_a_palette() {
+	let c = bd_css::convert::convert(".foo { color: red; }", "Plain");
+	assert!(c.report.iter().any(|l| l.contains("nothing to convert")));
+}

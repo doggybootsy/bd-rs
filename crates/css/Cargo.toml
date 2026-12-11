@@ -12,3 +12,11 @@ cssparser = "0.38"
 selectors = "0.43"
 precomputed-hash = "0.1"
 rustc-hash = "2.1"
+ureq = { version = "2", optional = true }
+
+[features]
+fetch = ["dep:ureq"]
+
+[[bin]]
+name = "theme-convert"
+path = "src/bin/theme-convert.rs"
