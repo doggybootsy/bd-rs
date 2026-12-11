@@ -26,26 +26,26 @@
 	/* Discord+: backgrounds from its background hue. */
 	#bg-tertiary,
 	#root {
-		background-color: hsl(var(--dplus-background-color-hue), 25%, 6%);
+		background-color: hsl(var(--dplus-background-color-hue), 55%, 5%);
 	}
 
 	#bg-primary,
 	#sidebar-nav,
 	#members-list,
 	#chat-messages-section {
-		background-color: hsl(var(--dplus-background-color-hue), 22%, 10%);
+		background-color: hsl(var(--dplus-background-color-hue), 52%, 8%);
 	}
 
 	#bg-secondary,
 	#bg-profile,
 	#composer-field,
 	#user-panels {
-		background-color: hsl(var(--dplus-background-color-hue), 20%, 14%);
+		background-color: hsl(var(--dplus-background-color-hue), 50%, 12%);
 	}
 
 	#bg-floating,
 	#bg-menu,
 	#bg-profile-card {
-		background-color: hsl(var(--dplus-background-color-hue), 20%, 18%);
+		background-color: hsl(var(--dplus-background-color-hue), 48%, 16%);
 	}
 }
