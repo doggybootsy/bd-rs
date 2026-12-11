@@ -390,7 +390,7 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			survey(q, frame);
 			let f = |k: usize| f32::from_bits(*q.add(k));
 			let (x, y, w, h) = (f(2), f(3), f(4), f(5));
-			if map_mode() && *q.add(10) == 0 && f(15) > 0.02 && w >= 6.0 && h >= 6.0 {
+			if map_mode() && *q.add(10) == 0 && f(15) > 0.0 && w >= 2.0 && h >= 2.0 {
 				map_quad(q);
 				continue;
 			}
