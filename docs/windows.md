@@ -29,7 +29,7 @@ With default paths, builds, managed Phoenix data and the launcher log live under
 
 The Phoenix login window is sufficient for both the smoke test and the inspector. You can stay signed out throughout. If your normal Windows profile automatically signs into Discord, a separate Windows user lets you keep that session untouched.
 
-Extract the test kit for your CPU and run `.\test-windows.ps1` from PowerShell. It downloads and verifies the official package, then watches your installed Phoenix for two launches. It checks window events, plugin shutdown and a persistent launch count. The script prints the new temporary BD profile path. In a separate Windows test account, `.\test-windows.ps1 -LaunchCached` exercises the managed build instead. Confirm that the actual Phoenix main window renders during the test.
+Extract the test kit for your CPU and run `.\test-windows.ps1` from PowerShell. It downloads and verifies the official package, then watches your installed Phoenix for two launches. On each launch, keep the Phoenix window visible until PowerShell confirms its architecture and the hello plugin logs a window event. Then quit Phoenix, including its system tray icon. A pass requires the launcher and the observed Phoenix executable to match the PC's native Windows architecture, window events and plugin shutdown on both launches, and a persistent launch count. The script prints the new temporary BD profile path. In a separate Windows test account, `.\test-windows.ps1 -LaunchCached` exercises the managed build instead.
 
 ## Inspector
 
