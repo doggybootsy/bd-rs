@@ -1,10 +1,15 @@
 //! Read the accessibility ancestry of one point in the selected Phoenix window.
 use crate::process::{Session, visible_windows};
 use anyhow::{Context, Result, bail, ensure};
+use bd_css::owned::{NodeData, OwnedTree};
+use bd_css::query;
 use std::time::Duration;
 use windows::Win32::Foundation::{E_NOTIMPL, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
-use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2};
+use windows::Win32::UI::Accessibility::{
+	CUIAutomation8, IUIAutomation2, UIA_CONTROLTYPE_ID, UIA_HyperlinkControlTypeId as LINK, UIA_ListControlTypeId as LIST,
+	UIA_ListItemControlTypeId as LIST_ITEM,
+};
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetPhysicalCursorPos, GetWindowThreadProcessId, WindowFromPhysicalPoint};
 
 struct Apartment;
@@ -12,6 +17,30 @@ impl Drop for Apartment {
 	fn drop(&mut self) {
 		unsafe { CoUninitialize() };
 	}
+}
+
+const LINKED_ROW: &str = "[role=list] > [role=list-item]:has(> [role=link])";
+
+/// Takes the observed path in window-to-pointer order. This selector only
+/// needs positive parent/child relationships along that path.
+fn linked_row(kinds: impl Iterator<Item = UIA_CONTROLTYPE_ID>) -> Option<usize> {
+	let mut tree = OwnedTree::default();
+	let mut parent = None;
+	for kind in kinds {
+		let mut node = NodeData::new("div");
+		let role = match kind {
+			LIST => Some("list"),
+			LIST_ITEM => Some("list-item"),
+			LINK => Some("link"),
+			_ => None,
+		};
+		if let Some(role) = role {
+			node.attrs.push(("role".into(), role.into()));
+		}
+		parent = Some(tree.add(parent, node));
+	}
+	let selector = query::parse(LINKED_ROW).expect("valid built-in linked row selector");
+	query::query_all(&tree, &selector).pop()
 }
 
 pub fn pick(pid: Option<u32>) -> Result<()> {
@@ -58,13 +87,17 @@ pub fn pick(pid: Option<u32>) -> Result<()> {
 			.ok()
 			.map(|s| s.to_string())
 			.filter(|s| !s.is_empty());
-		let kind = unsafe { current.CurrentControlType() }?.0;
+		let kind = unsafe { current.CurrentControlType() }?;
 		let r = unsafe { current.CurrentBoundingRectangle() }.context("reading the control bounds")?;
-		chain.push(format!(
-			"{} (type {kind}), {} x {} px",
-			role.as_deref().unwrap_or("control"),
-			r.right - r.left,
-			r.bottom - r.top
+		chain.push((
+			kind,
+			format!(
+				"{} (type {}), {} x {} px",
+				role.as_deref().unwrap_or("control"),
+				kind.0,
+				r.right - r.left,
+				r.bottom - r.top
+			),
 		));
 		current = unsafe { walker.GetParentElement(&current) }.context("reading the parent control")?;
 	}
@@ -72,12 +105,31 @@ pub fn pick(pid: Option<u32>) -> Result<()> {
 		println!("WINDOW ONLY. Phoenix exposed its window at this point.");
 	} else {
 		println!("CONTROL FOUND. From the pointer up to the Phoenix window:");
-		for control in chain {
+		for (_, control) in &chain {
 			println!("  {control}");
+		}
+		chain.reverse();
+		if let Some(row) = linked_row(chain.iter().map(|(kind, _)| *kind)) {
+			println!("CSS selector matched {LINKED_ROW}");
+			println!("  {}", chain[row].1);
 		}
 	}
 	if session.wait(0)?.is_some() {
 		bail!("Phoenix exited during the check");
 	}
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn matches_the_list_item_in_the_recorded_phoenix_channel_path() {
+		// Region, navigation, list, list item, link, text on Windows x64.
+		let path = [50033, 50026, 50008, 50007, 50005, 50020];
+		assert_eq!(linked_row(path.into_iter().map(UIA_CONTROLTYPE_ID)), Some(3));
+		// A navigation link outside a list item must not be reported as a row.
+		assert_eq!(linked_row([50026, 50005, 50020].into_iter().map(UIA_CONTROLTYPE_ID)), None);
+	}
 }

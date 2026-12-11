@@ -104,6 +104,7 @@ Verified on 2208 + 2233 (offline tests, plus runtime against the real UI, read-o
 ### Platforms
 - [ ] iOS / Android: pre-patched app (hooks resolved by name and baked in at patch time, then re-signed; user decision 2026-11-29) + `runtime-mobile`
 - [x] Nocturne CSS window frame on Windows x64. The installed Phoenix window showed the four-pixel periwinkle border, and closing the launcher removed it.
+- [x] Windows x64 channel row discovery. UI Automation identified the link and its enclosing list item on the live Phoenix sidebar. The Windows picker can match that structure with the bd-rs CSS selector engine.
 - [ ] Windows renderer integration for the chat and sidebar. Native ARM64 verification is deferred. On 2026-12-11 the Windows x64 launcher, WASM plugin lifecycle and storage passed a native two-launch test. The graphical inspector also connected to the installed Phoenix and displayed its live window and dimensions. See [the Windows port](docs/windows.md).
 - [x] Read-only Linux control inspection. The official x64 Phoenix 2.0.101321 login screen exposed fields, buttons, headings and screen bounds over AT-SPI. See [the Linux probe](docs/linux.md).
 - [ ] Linux renderer integration for in-client CSS. Android and web support are also pending.

@@ -69,6 +69,8 @@ Both Windows architectures cross-compiled, and the installer hash-checked and un
 
 The Win32 window tree is available outside the renderer. In-client CSS, GPUI element inspection, per-frame plugin events and embedded settings still need a Windows renderer integration. A live Phoenix session on native Windows ARM64 is pending verification.
 
-The x64 kit also includes `pick-channel.cmd`. It runs `BetterDiscord.exe --pick-control` and reports the Windows UI Automation control types and sizes at a point inside the Phoenix window. The picker cross-compiles for x64. Its ability to identify an actual Phoenix channel row still needs verification.
+On 2026-12-11 the x64 picker (`pick-channel.cmd`, or `BetterDiscord.exe --pick-control`) identified a channel row in the installed Windows Phoenix client. From the pointer outward, Windows UI Automation returned text (50020, 247 × 20 px), link (50005, 283 × 32 px), list item (50007, 359 × 34 px), list (50008, 359 × 829 px), navigation (50026, 359 × 1033 px), and region (50033, 1706 × 1066 px). These dimensions are from one window at one point.
+
+The picker now maps the list, list-item and hyperlink control types on that path to CSS roles using their numeric IDs. It prints the nearest row matching `[role=list] > [role=list-item]:has(> [role=link])`. A replay of the captured path checks the selector against the bd-rs CSS engine. Other lists of links can share this structure. The picker reads the path under the pointer and does not paint it.
 
 On 2026-12-11 the packaged x64 picker ran under Wine 11.23 against a local Win32 fixture with a child button. Picking the button and picking the surrounding window both returned `E_NOTIMPL`. This Wine version lacks the UI Automation raw view walker and point lookup used by the picker. Neither run produced a control inventory.
