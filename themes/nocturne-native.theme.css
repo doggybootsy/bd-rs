@@ -121,4 +121,8 @@
 	#mention {
 		background-color: rgba(123, 140, 255, 0.1);
 	}
+
+	#mention-bar {
+		background-color: var(--nt-accent);
+	}
 }

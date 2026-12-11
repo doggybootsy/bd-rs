@@ -276,6 +276,8 @@ fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
 			Some("bg-floating")
 		} else if is(0.653, 0.856, 0.647) {
 			Some("accent")
+		} else if is(0.110, 1.000, 0.486) {
+			Some("mention-bar")
 		} else {
 			None
 		}
