@@ -7,3 +7,5 @@ This test measures the channel row’s background before applying the bd-rs rule
 3. Follow the prompts to sample with the style off, apply it using bd-rs, and clear it. For each of these captures, return to Phoenix and leave the pointer on its title bar so Phoenix’s ordinary hover style stays out of the samples.
 
 `PASS` means the target reached `#222842` and returned to its original color. The adjacent row’s sample must stay the same. The console prints the six colors. Share those lines and any error.
+
+The PowerShell test flow passed eight simulated cases. A Win32 window under Wine also verified the foreground check and captured the expected three pixel colors. A live run against Phoenix still requires bd-rs native channel-row styling.
