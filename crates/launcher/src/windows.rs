@@ -37,12 +37,22 @@ struct Args {
 	/// Identify the Phoenix accessibility control under the pointer and its ancestors.
 	#[arg(long, conflicts_with_all = ["launch", "prepare", "profile", "inspector", "frame_theme"])]
 	pick_control: bool,
+	/// Load the BD runtime (themes restyle Phoenix's channel rows) into Phoenix once its window is up.
+	#[arg(long, conflicts_with_all = ["prepare", "frame_theme", "pick_control", "probe"])]
+	runtime: bool,
+	/// Load the read-only BD runtime probe into the running Phoenix. It logs resolved function anchors and changes nothing.
+	#[arg(long, conflicts_with_all = ["launch", "prepare", "profile", "inspector", "frame_theme", "pick_control"])]
+	probe: bool,
 }
 
 pub fn run() -> Result<ExitCode> {
 	let args = Args::parse();
 	if args.pick_control {
 		super::controls::pick(args.pid)?;
+		return Ok(ExitCode::SUCCESS);
+	}
+	if args.probe {
+		super::inject::probe(args.pid)?;
 		return Ok(ExitCode::SUCCESS);
 	}
 	if let Some(path) = args.frame_theme {
@@ -71,8 +81,9 @@ pub fn run() -> Result<ExitCode> {
 		return Ok(ExitCode::SUCCESS);
 	}
 	let plugins = profile.join("plugins");
+	let themes = profile.join("themes");
 	let storage = profile.join("plugin-data");
-	for dir in [&local, &plugins, &storage] {
+	for dir in [&local, &plugins, &storage, &themes] {
 		fs::create_dir_all(dir)?;
 	}
 	let lock = File::options()
@@ -92,6 +103,7 @@ pub fn run() -> Result<ExitCode> {
 		let child = Command::new(&exe)
 			.current_dir(exe.parent().context("missing Phoenix directory")?)
 			.env("LIBDISCORD_DATA_DIR", &data)
+			.env("BD_THEMES_DIR", &themes)
 			.spawn()
 			.with_context(|| format!("starting {}", exe.display()))?;
 		Session {
@@ -117,6 +129,11 @@ pub fn run() -> Result<ExitCode> {
 			Err(e) => break Err(e),
 		};
 		if !current.is_empty() && !started {
+			if args.runtime
+				&& let Err(e) = super::inject::autoload(session.pid)
+			{
+				tracing::warn!("loading the BD runtime failed: {e:#}");
+			}
 			{
 				let mut h = host.lock().unwrap();
 				h.load_dir(&plugins);

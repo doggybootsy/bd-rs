@@ -3,6 +3,8 @@ mod controls;
 #[cfg(windows)]
 mod frame_theme;
 #[cfg(windows)]
+mod inject;
+#[cfg(windows)]
 mod inspector;
 #[cfg(target_os = "macos")]
 mod macos;

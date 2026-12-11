@@ -582,6 +582,26 @@ fn nocturne_channel_hover_restores_the_base_background() {
 	assert_eq!(bg(&style_of(&e, &t, picked)), Some(&base));
 }
 
+#[test]
+fn nocturne_native_separates_hover_from_selected() {
+	let mut t = Tree::default();
+	let root = t.add(None, "div", |_| {});
+	let row = t.add(Some(root), "div", |d| d.id = Some("ch-wrap"));
+	let mut e = StyleEngine::new();
+	e.set_media(MediaContext {
+		platform: Platform::Windows,
+		..Default::default()
+	});
+	e.add_sheet(Origin::Theme, "Nocturne Native", include_str!("../../../themes/nocturne-native.theme.css"));
+
+	t.0[row].state = ElementState::HOVER;
+	assert_eq!(bg(&style_of(&e, &t, row)), Some(&rgb(0x22, 0x28, 0x42)));
+	t.0[row].state = ElementState::SELECTED;
+	assert_eq!(bg(&style_of(&e, &t, row)), Some(&rgb(0x2e, 0x3a, 0x6b)));
+	t.0[row].state = ElementState::SELECTED | ElementState::HOVER;
+	assert_eq!(bg(&style_of(&e, &t, row)), Some(&rgb(0x2e, 0x3a, 0x6b)));
+}
+
 // ------------------------------------------------------------------ node styles as attributes
 
 #[test]

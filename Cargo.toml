@@ -7,6 +7,7 @@ members = [
     "crates/mobile-core",
     "crates/settings",
     "crates/runtime-macos",
+    "crates/runtime-windows",
     "crates/runtime-mobile",
     "crates/runtime-android",
     "crates/patcher",

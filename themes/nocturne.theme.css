@@ -26,6 +26,7 @@
 	--nt-bg-4: #2a3049;
 
 	--nt-hover: #222842;
+	--nt-selected: #2e3a6b;
 	--nt-border: #2a3048;
 
 	--nt-text-1: #e9ecf7;
@@ -150,6 +151,10 @@
 	#dm-top-item:hover,
 	#dm-shop-row-item:hover {
 		background-color: var(--nt-hover);
+	}
+
+	#ch-wrap:selected {
+		background-color: var(--nt-selected);
 	}
 
 	/* the "Active Now" cards (like iOS's activity cards on its home

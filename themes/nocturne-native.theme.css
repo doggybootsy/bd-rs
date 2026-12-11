@@ -1,0 +1,106 @@
+/**
+ * @name Nocturne Native
+ * @author BetterDiscord
+ * @version 0.1.0
+ * @description Nocturne rewritten for the Windows Phoenix client, painted by the runtime straight into Phoenix's GPU buffers.
+ *
+ * This sheet only holds what the runtime really paints on Windows. It grows
+ * one part at a time; each part below says how it is applied.
+ *
+ *   1. Channel rows  (done)  hover, selected, corner radius
+ *   2. Surfaces      window, sidebar, chat, members, message box, user card
+ *   3. Palette       every other box, by Phoenix's own colour for it
+ */
+
+:root {
+	--nt-bg-0: #0e1018;
+	--nt-bg-1: #131622;
+	--nt-bg-2: #181c2a;
+	--nt-bg-3: #20253a;
+	--nt-bg-4: #2a3049;
+	--nt-accent: #7b8cff;
+	--nt-border: #2a3048;
+	--nt-hover: #222842;
+	--nt-selected: #2e3a6b;
+	--nt-radius-small: 10px;
+}
+
+@media (platform: desktop) {
+	/* ---- 1. channel rows ----------------------------------------------
+	   Phoenix draws a row's background only while it is hovered or open,
+	   so these two states are the only ones that ever show. The runtime
+	   tells them apart by the quad's alpha, and `:selected` wins when a
+	   row is both. */
+
+	#ch-wrap {
+		border-radius: var(--nt-radius-small);
+	}
+
+	#ch-wrap:hover {
+		background-color: var(--nt-hover);
+	}
+
+	#ch-wrap:selected {
+		background-color: var(--nt-selected);
+	}
+
+	/* ---- 2. surfaces ---------------------------------------------------
+	   Phoenix paints each region as one solid box; the runtime names them
+	   by position and size. The channel header is part of the chat box
+	   and cannot be painted apart from it yet. The message box is two
+	   boxes, the outer one 2px larger (the edge). */
+
+	#root {
+		background-color: var(--nt-bg-0);
+	}
+
+	#sidebar-nav,
+	#members-list {
+		background-color: var(--nt-bg-1);
+	}
+
+	#chat-messages-section {
+		background-color: var(--nt-bg-2);
+	}
+
+	#composer-edge {
+		background-color: var(--nt-border);
+	}
+
+	#composer-field,
+	#user-panels {
+		background-color: var(--nt-bg-3);
+	}
+
+	/* ---- 3. palette ----------------------------------------------------
+	   Phoenix paints everything with a handful of colours. These ids are
+	   those colours: what it calls its window, its main surface, its cards,
+	   its popups and inputs, and its blurple. Position-based rules above
+	   win over these. `#overlay` is the translucent grey drawn over a thing
+	   for hover and press; it keeps Phoenix's own opacity unless the colour
+	   here has one. */
+
+	#bg-tertiary {
+		background-color: var(--nt-bg-0);
+	}
+
+	#bg-primary {
+		background-color: var(--nt-bg-2);
+	}
+
+	#bg-secondary {
+		background-color: var(--nt-bg-3);
+	}
+
+	#bg-floating {
+		background-color: var(--nt-bg-4);
+	}
+
+	#accent {
+		background-color: var(--nt-accent);
+	}
+
+	#overlay {
+		background-color: var(--nt-accent);
+	}
+}

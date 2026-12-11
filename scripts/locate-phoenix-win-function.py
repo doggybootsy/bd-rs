@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Find the functions in a Windows x64 Phoenix `Discord.exe` that reference a string literal.
+
+Usage: locate-phoenix-win-function.py Discord.exe "Creating DirectX render pipelines" [...]
+
+Rust code loads a string literal with a RIP-relative `lea`. This finds the
+literal, scans `.text` for `lea reg, [rip+disp]` landing in it, and maps each
+hit to its function through the `.pdata` unwind table. A usable anchor resolves
+to exactly one function.
+"""
+import mmap
+import re
+import struct
+import sys
+
+
+def sections(m):
+    pe = struct.unpack_from("<I", m, 0x3C)[0]
+    nsec, = struct.unpack_from("<H", m, pe + 6)
+    opt = struct.unpack_from("<H", m, pe + 20)[0]
+    base, = struct.unpack_from("<Q", m, pe + 24 + 24)
+    dd = pe + 24 + 112  # data directories (PE32+)
+    exc_rva, exc_size = struct.unpack_from("<II", m, dd + 3 * 8)
+    out = []
+    off = pe + 24 + opt
+    for i in range(nsec):
+        name, vsize, rva, rsize, raw = struct.unpack_from("<8sIIII", m, off + i * 40)
+        out.append((name.rstrip(b"\0").decode(), rva, vsize, raw, rsize))
+    return base, out, (exc_rva, exc_size)
+
+
+def rva_to_off(secs, rva):
+    for _, srva, vsize, raw, rsize in secs:
+        if srva <= rva < srva + min(vsize, rsize):
+            return raw + rva - srva
+    return None
+
+
+def main():
+    path, anchors = sys.argv[1], sys.argv[2:]
+    with open(path, "rb") as f:
+        m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    base, secs, (exc_rva, exc_size) = sections(m)
+    text = next(s for s in secs if s[0] == ".text")
+    _, trva, tsize, traw, _ = text
+
+    pdata = [struct.unpack_from("<III", m, rva_to_off(secs, exc_rva) + i * 12) for i in range(exc_size // 12)]
+    starts = [p[0] for p in pdata]
+    import bisect
+
+    def function_of(rva):
+        i = bisect.bisect_right(starts, rva) - 1
+        return pdata[i][0] if i >= 0 and rva < pdata[i][1] else None
+
+    lea = re.compile(rb"[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", re.S)
+    hits_by_target = {}
+    code = m[traw : traw + tsize]
+    for hit in lea.finditer(code):
+        o = hit.start()
+        disp, = struct.unpack_from("<i", code, o + 3)
+        hits_by_target.setdefault(trva + o + 7 + disp, []).append(trva + o)
+
+    for anchor in anchors:
+        needle = anchor.encode()
+        funcs = set()
+        pos = m.find(needle)
+        lits = 0
+        while pos != -1:
+            off_secs = [s for s in secs if s[3] <= pos < s[3] + s[4]]
+            if off_secs and off_secs[0][0] != ".text":
+                s = off_secs[0]
+                lit = s[1] + pos - s[3]
+                lits += 1
+                # Rust packs literals together, so a reference may point a little before this one.
+                for tgt in range(lit - 16, lit + 1):
+                    for site in hits_by_target.get(tgt, []):
+                        fn = function_of(site)
+                        if fn is not None:
+                            funcs.add(fn)
+            pos = m.find(needle, pos + 1)
+        print(f"{anchor!r}: {lits} literal(s), {len(funcs)} function(s)")
+        for fn in sorted(funcs):
+            print(f"  rva 0x{fn:x}  va 0x{base + fn:x}")
+
+
+main()

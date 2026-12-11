@@ -529,6 +529,18 @@ impl Measure<'_> {
 
 // ------------------------------------------------------------------ paint
 
+/// Applies a computed CSS background to a host-owned GPUI style. The host
+/// supplies its original style on each render, including after clearing a
+/// theme. Missing CSS declarations keep the host's background.
+pub fn apply_background(style: gpui::StyleRefinement, css: &bd_css::ComputedStyle) -> gpui::StyleRefinement {
+	use bd_css::{PropertyId, Value, values::Color};
+
+	match css.get(PropertyId::BackgroundColor) {
+		Some(Value::Color(Color::Rgba(color))) => style.bg(hsla(*color, 1.0)),
+		_ => style,
+	}
+}
+
 fn hsla(c: bd_css::values::Rgba, opacity: f32) -> Hsla {
 	gpui::Rgba {
 		r: c.r,

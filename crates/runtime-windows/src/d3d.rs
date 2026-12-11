@@ -1,0 +1,685 @@
+//! Pass-through sniffer on `ID3D11DeviceContext::Map` and `Unmap`.
+//!
+//! The D3D11 runtime shares one vtable between contexts of a class, so patching
+//! two slots reaches Phoenix's contexts without knowing any Phoenix address.
+//! Structured buffers (what GPUI uploads its quads as) are logged by shape.
+#![allow(non_snake_case, non_camel_case_types)]
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::io::Write;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, VirtualQuery};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+const D3D_DRIVER_TYPE_HARDWARE: i32 = 1;
+const D3D_FEATURE_LEVEL_11_0: i32 = 0xB000;
+const D3D11_SDK_VERSION: u32 = 7;
+
+#[repr(C)]
+struct D3D11_MAPPED_SUBRESOURCE {
+	pData: *mut c_void,
+	row_pitch: u32,
+	depth_pitch: u32,
+}
+
+#[link(name = "d3d11", kind = "raw-dylib")]
+unsafe extern "system" {
+	fn D3D11CreateDevice(
+		adapter: *mut c_void,
+		driver_type: i32,
+		software: *mut c_void,
+		flags: u32,
+		levels: *const i32,
+		level_count: u32,
+		sdk_version: u32,
+		device: *mut *mut c_void,
+		level: *mut i32,
+		context: *mut *mut c_void,
+	) -> i32;
+}
+
+const MAP: usize = 14;
+const UNMAP: usize = 15;
+const UPDATE_SUBRESOURCE: usize = 48;
+static UNMAP_CALLS: AtomicUsize = AtomicUsize::new(0);
+static UNMAP_DATA: AtomicUsize = AtomicUsize::new(0);
+static UPDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static OWN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+const RESOURCE_GET_TYPE: usize = 7;
+const BUFFER_GET_DESC: usize = 10;
+const DIMENSION_BUFFER: u32 = 1;
+const MISC_STRUCTURED: u32 = 0x40;
+
+static MAP_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn log_line(line: &str) {
+	let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("BetterDiscord Phoenix/logs");
+	if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("d3d-sniff.log")) {
+		let _ = writeln!(log, "{line}");
+	}
+}
+static MAPPED: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+static SEEN: Mutex<Option<HashMap<(u32, u32), u32>>> = Mutex::new(None);
+
+#[repr(C)]
+#[derive(Default)]
+struct BufferDesc {
+	byte_width: u32,
+	usage: u32,
+	bind_flags: u32,
+	cpu_access: u32,
+	misc_flags: u32,
+	stride: u32,
+}
+
+type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut D3D11_MAPPED_SUBRESOURCE) -> i32;
+type UpdateFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void, *const c_void, u32, u32);
+type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+
+unsafe fn slot(object: *mut c_void, index: usize) -> usize {
+	unsafe { *(*(object as *const *const usize)).add(index) }
+}
+
+/// The resource dimension, and the buffer description if it is a buffer.
+unsafe fn shape(resource: *mut c_void) -> (u32, Option<BufferDesc>) {
+	unsafe {
+		let get_type: unsafe extern "system" fn(*mut c_void, *mut u32) = std::mem::transmute(slot(resource, RESOURCE_GET_TYPE));
+		let mut dimension = 0;
+		get_type(resource, &mut dimension);
+		if dimension != DIMENSION_BUFFER {
+			return (dimension, None);
+		}
+		let get_desc: unsafe extern "system" fn(*mut c_void, *mut BufferDesc) = std::mem::transmute(slot(resource, BUFFER_GET_DESC));
+		let mut desc = BufferDesc::default();
+		get_desc(resource, &mut desc);
+		(dimension, Some(desc))
+	}
+}
+
+unsafe fn map_with(real: MapFn, this: *mut c_void, resource: *mut c_void, sub: u32, kind: u32, flags: u32, out: *mut D3D11_MAPPED_SUBRESOURCE) -> i32 {
+	unsafe {
+		let hr = real(this, resource, sub, kind, flags, out);
+		// the first calls show whether Phoenix reaches this vtable at all
+		let n = MAP_CALLS.fetch_add(1, Ordering::Relaxed);
+		if n < 6 {
+			let (dimension, desc) = shape(resource);
+			match desc {
+				Some(d) => log_line(&format!(
+					"Map #{n}: buffer bytes {} stride {} misc {:#x} usage {} bind {:#x} kind {kind}",
+					d.byte_width, d.stride, d.misc_flags, d.usage, d.bind_flags
+				)),
+				None => log_line(&format!("Map #{n}: resource dimension {dimension} kind {kind}")),
+			}
+		}
+		if hr >= 0 && !out.is_null() && !(*out).pData.is_null() {
+			MAPPED.lock().unwrap().get_or_insert_default().insert(resource as usize, (*out).pData as usize);
+		}
+		hr
+	}
+}
+
+unsafe fn unmap_with(real: UnmapFn, this: *mut c_void, resource: *mut c_void, sub: u32) {
+	unsafe {
+		UNMAP_CALLS.fetch_add(1, Ordering::Relaxed);
+		let data = MAPPED.lock().unwrap().get_or_insert_default().remove(&(resource as usize));
+		if data.is_some() {
+			UNMAP_DATA.fetch_add(1, Ordering::Relaxed);
+		}
+		if let Some(data) = data
+			&& let (_, Some(desc)) = shape(resource)
+		{
+			if desc.misc_flags & MISC_STRUCTURED != 0 && desc.stride == 160 && desc.byte_width % 160 == 0 {
+				recolor_rows(data as *mut u32, desc.byte_width as usize / 160);
+			}
+			if desc.misc_flags & MISC_STRUCTURED != 0 && desc.stride != 0 {
+				sniff(&desc, data as *const u8);
+			} else if desc.bind_flags & 0x4 != 0 {
+				sniff_constants(&desc, data as *const u8);
+			}
+		}
+		real(this, resource, sub)
+	}
+}
+
+unsafe fn update_with(real: UpdateFn, this: *mut c_void, resource: *mut c_void, sub: u32, dst_box: *const c_void, src: *const c_void, row: u32, depth: u32) {
+	unsafe {
+		real(this, resource, sub, dst_box, src, row, depth);
+		let n = UPDATE_CALLS.fetch_add(1, Ordering::Relaxed);
+		let (dimension, desc) = shape(resource);
+		if n < 6 {
+			match &desc {
+				Some(d) => log_line(&format!("UpdateSubresource #{n}: buffer bytes {} stride {} misc {:#x} usage {} bind {:#x} box {}", d.byte_width, d.stride, d.misc_flags, d.usage, d.bind_flags, !dst_box.is_null())),
+				None => log_line(&format!("UpdateSubresource #{n}: resource dimension {dimension}")),
+			}
+		}
+		if let Some(d) = desc
+			&& d.misc_flags & MISC_STRUCTURED != 0
+			&& d.stride != 0
+			&& dst_box.is_null()
+			&& !src.is_null()
+		{
+			sniff(&d, src as *const u8);
+		}
+	}
+}
+
+/// Constant buffers: hex/float rows of the first uploads, plus a few later ones
+/// so a hover change shows up between dumps.
+static FRAME: AtomicUsize = AtomicUsize::new(0);
+static SURVEY: Mutex<Vec<[u32; 8]>> = Mutex::new(Vec::new());
+static ROWS_SEEN: Mutex<Vec<[u32; 5]>> = Mutex::new(Vec::new());
+
+/// Logs each distinct visible quad in the sidebar column, with the frame it first appeared in.
+unsafe fn survey(q: *const u32, frame: usize) {
+	unsafe {
+		let f = |i: usize| f32::from_bits(*q.add(i));
+		let (x, w, h) = (f(2), f(4), f(5));
+		if w < 40.0 || h < 24.0 || *q.add(10) != 0 || f(15) < 0.5 {
+			return;
+		}
+		let key = [*q.add(2), *q.add(3), *q.add(4), *q.add(5), *q.add(12), *q.add(13), *q.add(14), *q.add(15)];
+		let mut seen = SURVEY.lock().unwrap();
+		if seen.len() >= 300 || seen.contains(&key) {
+			return;
+		}
+		seen.push(key);
+		log_line(&format!(
+			"quad f{frame} x {x} y {} w {w} h {h} hsla {:.3} {:.3} {:.3} {:.3} radii {} mask {} {} {} {}",
+			f(3), f(12), f(13), f(14), f(15), f(32), f(6), f(7), f(8), f(9)
+		));
+	}
+}
+
+static MAP_KEYS: Mutex<Vec<[u32; 6]>> = Mutex::new(Vec::new());
+
+static MAP_ON: AtomicBool = AtomicBool::new(false);
+
+/// While `quad-map.flag` exists in the profile's log folder, every solid quad is painted its
+/// own colour, to see what is what. Checked on each rescan.
+fn map_mode() -> bool {
+	MAP_ON.load(Ordering::Relaxed)
+}
+
+fn check_map_flag() {
+	let flag = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("BetterDiscord Phoenix").join("logs").join("quad-map.flag"));
+	let on = flag.is_some_and(|f| f.exists());
+	if MAP_ON.swap(on, Ordering::Relaxed) != on {
+		log_line(&format!("quad map mode {}", if on { "on" } else { "off" }));
+		crate::cursor::force_redraw();
+	}
+}
+
+fn hsl_hex(h: f32, s: f32, l: f32) -> String {
+	let a = s * l.min(1.0 - l);
+	let k = |n: f32| {
+		let k = (n + h * 12.0) % 12.0;
+		let c = l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+		(c * 255.0).round() as u8
+	};
+	format!("#{:02x}{:02x}{:02x}", k(0.0), k(8.0), k(4.0))
+}
+
+/// Each position and size gets its own map colour; the log names each one.
+unsafe fn map_quad(q: *mut u32) {
+	unsafe {
+		let f = |k: usize| f32::from_bits(*q.add(k));
+		let key = [*q.add(2), *q.add(3), *q.add(4), *q.add(5), 0, 0];
+		let index = {
+			let mut keys = MAP_KEYS.lock().unwrap();
+			match keys.iter().position(|k| *k == key) {
+				Some(i) => i,
+				None => {
+					keys.push(key);
+					let i = keys.len() - 1;
+					let (h, l) = palette(i);
+					log_line(&format!(
+						"map #{i} {} x {} y {} w {} h {} was hsla {:.3} {:.3} {:.3} {:.2} radius {}",
+						hsl_hex(h, 1.0, l), f(2), f(3), f(4), f(5), f(12), f(13), f(14), f(15), f(32)
+					));
+					i
+				}
+			}
+		};
+		let (h, l) = palette(index);
+		for (k, v) in [h, 1.0, l, 1.0].iter().enumerate() {
+			*q.add(12 + k) = v.to_bits();
+		}
+	}
+}
+
+/// Hues spread by the golden ratio, in three lightnesses.
+fn palette(i: usize) -> (f32, f32) {
+	((i as f32 * 0.381_966).fract(), [0.5, 0.32, 0.68][(i / 12) % 3])
+}
+
+static TOKENS_SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Phoenix reuses a few colours for everything: five surface greys, its blurple, and one
+/// translucent grey laid over things for every hover and press. The theme names each.
+fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
+	let is = |h: f32, s: f32, l: f32| (hsla[0] - h).abs() < 0.004 && (hsla[1] - s).abs() < 0.004 && (hsla[2] - l).abs() < 0.004;
+	if hsla[3] >= 0.99 {
+		if is(0.667, 0.053, 0.075) {
+			Some("bg-tertiary")
+		} else if is(0.667, 0.071, 0.110) {
+			Some("bg-primary")
+		} else if is(0.667, 0.059, 0.133) {
+			Some("bg-secondary")
+		} else if is(0.667, 0.065, 0.151) {
+			Some("bg-floating")
+		} else if is(0.653, 0.856, 0.647) {
+			Some("accent")
+		} else {
+			None
+		}
+	} else if hsla[3] > 0.0 && is(0.667, 0.040, 0.608) {
+		Some("overlay")
+	} else {
+		None
+	}
+}
+
+/// Paints a quad by its original colour. The overlay keeps Discord's alpha unless the theme
+/// gives its own.
+unsafe fn restyle_token(q: *mut u32) {
+	unsafe {
+		let hsla = [f32::from_bits(*q.add(12)), f32::from_bits(*q.add(13)), f32::from_bits(*q.add(14)), f32::from_bits(*q.add(15))];
+		let Some(id) = token_id(hsla) else { return };
+		let Some(style) = crate::style::node_style(id, 0) else { return };
+		{
+			let mut seen = TOKENS_SEEN.lock().unwrap();
+			if !seen.contains(&id) {
+				seen.push(id);
+				log_line(&format!("token #{id} was hsla {hsla:?} -> {:?}", style.hsla));
+			}
+		}
+		let alpha = if id == "overlay" && style.hsla[3] >= 0.999 { hsla[3] } else { style.hsla[3] };
+		for (k, value) in [style.hsla[0], style.hsla[1], style.hsla[2], alpha].iter().enumerate() {
+			*q.add(12 + k) = value.to_bits();
+		}
+	}
+}
+
+static SURFACES_SEEN: Mutex<Vec<(&'static str, u32)>> = Mutex::new(Vec::new());
+
+/// Names the big solid quads Phoenix paints for each region, by where and how big they are.
+/// Each name is the id Nocturne's rules use for that region.
+fn surface_id(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<&'static str> {
+	let near = |a: f32, b: f32| (a - b).abs() <= 1.5;
+	if x == 0.0 && y == 0.0 && w >= 800.0 && h >= 500.0 {
+		Some("root")
+	} else if (60.0..=80.0).contains(&x) && near(y, 33.0) && (340.0..=380.0).contains(&w) && h >= 400.0 {
+		Some("sidebar-nav")
+	} else if (420.0..=440.0).contains(&x) && (near(y, 33.0) || near(y, 82.0)) && w >= 600.0 && h >= 400.0 {
+		Some("chat-messages-section")
+	} else if x >= 600.0 && near(y, 82.0) && (200.0..=420.0).contains(&w) && h >= 400.0 {
+		Some("members-list")
+	} else if (430.0..=450.0).contains(&x) && w >= 600.0 && (55.0..=60.0).contains(&h) {
+		Some(if h >= 57.0 { "composer-edge" } else { "composer-field" })
+	} else if (2.0..=14.0).contains(&x) && (380.0..=440.0).contains(&w) && (50.0..=66.0).contains(&h) && radius > 0.0 {
+		Some("user-panels")
+	} else {
+		None
+	}
+}
+
+unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
+	unsafe {
+		let Some(style) = crate::style::node_style(id, 0) else { return };
+		let tag = (id, bounds[2].to_bits() ^ bounds[0].to_bits());
+		{
+			let mut seen = SURFACES_SEEN.lock().unwrap();
+			if seen.len() < 40 && !seen.contains(&tag) {
+				seen.push(tag);
+				log_line(&format!("surface #{id} x {} y {} w {} h {} -> hsla {:?}", bounds[0], bounds[1], bounds[2], bounds[3], style.hsla));
+			}
+		}
+		for (k, value) in style.hsla.iter().enumerate() {
+			*q.add(12 + k) = value.to_bits();
+		}
+	}
+}
+
+/// Restyles sidebar row quads (about 343x32, solid) from the loaded theme's CSS.
+/// Only a hovered or selected row has such a quad; the pointer position says which.
+unsafe fn recolor_rows(quads: *mut u32, count: usize) {
+	unsafe {
+		let frame = FRAME.fetch_add(1, Ordering::Relaxed);
+		let pointer = crate::cursor::logical();
+		for i in 0..count {
+			let q = quads.add(i * 40);
+			survey(q, frame);
+			let f = |k: usize| f32::from_bits(*q.add(k));
+			let (x, y, w, h) = (f(2), f(3), f(4), f(5));
+			if map_mode() && *q.add(10) == 0 && f(15) > 0.02 && w >= 6.0 && h >= 6.0 {
+				map_quad(q);
+				continue;
+			}
+			if *q.add(10) == 0 && f(15) >= 0.99 {
+				if let Some(id) = surface_id(x, y, w, h, f(32)) {
+					restyle_surface(q, id, [x, y, w, h]);
+					continue;
+				}
+			}
+			if !(60.0..=440.0).contains(&x) || !(300.0..=440.0).contains(&w) || !(28.0..=40.0).contains(&h) || *q.add(10) != 0 || f(15) <= 0.0 {
+				if *q.add(10) == 0 {
+					restyle_token(q);
+				}
+				continue;
+			}
+			let hovered = pointer.is_some_and(|[px, py]| px >= x && px < x + w && py >= y && py < y + h);
+			// Discord paints the open channel at alpha 0.2; a hover only animates up to about 0.16.
+			let selected = f(15) >= 0.19;
+			let key = [*q.add(2), *q.add(3), *q.add(4), *q.add(5), hovered as u32 | (selected as u32) << 1];
+			{
+				let mut seen = ROWS_SEEN.lock().unwrap();
+				if seen.len() < 60 && !seen.contains(&key) {
+					seen.push(key);
+					log_line(&format!(
+						"row quad x {x} y {y} w {w} h {h} hovered {hovered} selected {selected} pointer {pointer:?} was hsla {} {} {} {}",
+						f(12), f(13), f(14), f(15)
+					));
+				}
+			}
+			if !hovered && !selected {
+				// a hover fading out; with no redraw it would linger as a native grey band
+				*q.add(15) = 0f32.to_bits();
+				continue;
+			}
+			let Some(style) = crate::style::row_style(hovered, selected) else { continue };
+			for (k, value) in style.hsla.iter().enumerate() {
+				*q.add(12 + k) = value.to_bits();
+			}
+			if let Some(radius) = style.radius {
+				for k in 32..36 {
+					*q.add(k) = radius.to_bits();
+				}
+			}
+		}
+	}
+}
+
+unsafe fn sniff_constants(desc: &BufferDesc, data: *const u8) {
+	let mut seen = SEEN.lock().unwrap();
+	let count = seen.get_or_insert_default().entry((0, desc.byte_width)).or_insert(0);
+	*count += 1;
+	let count = *count;
+	if count > 1 {
+		return;
+	}
+	let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("BetterDiscord Phoenix/logs");
+	let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("d3d-sniff.log")) else {
+		return;
+	};
+	let _ = writeln!(log, "constant buffer bytes {} upload #{count}", desc.byte_width);
+	let dump = (desc.byte_width as usize).min(if desc.byte_width <= 64 { 64 } else { 800 });
+	let bytes = unsafe { std::slice::from_raw_parts(data, dump) };
+	for (row, chunk) in bytes.chunks(16).enumerate() {
+		let words: Vec<String> = chunk
+			.chunks_exact(4)
+			.map(|w| {
+				let u = u32::from_le_bytes(w.try_into().unwrap());
+				let f = f32::from_bits(u);
+				if u == 0 { "0".into() } else if f.is_finite() && f.abs() > 1e-6 && f.abs() < 1e6 { format!("{f}") } else { format!("{u:#x}") }
+			})
+			.collect();
+		let _ = writeln!(log, "  +{:03}: {}", row * 16, words.join(" "));
+	}
+}
+
+unsafe fn sniff(desc: &BufferDesc, data: *const u8) {
+	let mut seen = SEEN.lock().unwrap();
+	let count = seen.get_or_insert_default().entry((desc.stride, desc.byte_width)).or_insert(0);
+	*count += 1;
+	let count = *count;
+	// the first few uploads of each shape, then a sparse sample
+	if count > 1 {
+		return;
+	}
+	let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("BetterDiscord Phoenix/logs");
+	let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("d3d-sniff.log")) else {
+		return;
+	};
+	let _ = writeln!(
+		log,
+		"structured buffer stride {} bytes {} elements {} usage {} upload #{count}",
+		desc.stride,
+		desc.byte_width,
+		desc.byte_width / desc.stride,
+		desc.usage,
+	);
+	if (96..=256).contains(&desc.stride) && count <= 3 {
+		for i in 0..(desc.byte_width / desc.stride).min(3) {
+			let element = unsafe { std::slice::from_raw_parts(data.add((i * desc.stride) as usize), desc.stride as usize) };
+			let words: Vec<String> = element
+				.chunks_exact(4)
+				.map(|w| {
+					let u = u32::from_le_bytes(w.try_into().unwrap());
+					let f = f32::from_bits(u);
+					if f.is_finite() && f.abs() > 1e-6 && f.abs() < 1e6 { format!("{f}") } else { format!("{u:#x}") }
+				})
+				.collect();
+			let _ = writeln!(log, "  [{i}] {}", words.join(" "));
+		}
+	}
+}
+
+type Reference = [usize; 49];
+
+fn references() -> Vec<Reference> {
+	let mut found: Vec<Reference> = Vec::new();
+	// 0: default (thread-safe layer), 1: SINGLETHREADED, 0x20: BGRA support
+	for flags in [0u32, 1, 0x20, 0x21] {
+		unsafe {
+			let (mut device, mut context) = (std::ptr::null_mut(), std::ptr::null_mut());
+			let level = D3D_FEATURE_LEVEL_11_0;
+			let hr = D3D11CreateDevice(
+				std::ptr::null_mut(),
+				D3D_DRIVER_TYPE_HARDWARE,
+				std::ptr::null_mut(),
+				flags,
+				&level,
+				1,
+				D3D11_SDK_VERSION,
+				&mut device,
+				std::ptr::null_mut(),
+				&mut context,
+			);
+			if hr < 0 || context.is_null() {
+				log_line(&format!("flags {flags:#x}: D3D11CreateDevice {hr:#x}"));
+				continue;
+			}
+			// The device and context stay alive: their vtables are patched too.
+			let vtable = *(context as *const *const usize);
+			OWN.lock().unwrap().push(vtable as usize);
+			let reference: Reference = std::array::from_fn(|i| *vtable.add(i));
+			if !found.contains(&reference) {
+				found.push(reference);
+			}
+		}
+	}
+	found
+}
+
+fn is_code(address: usize) -> bool {
+	if address == 0 {
+		return false;
+	}
+	let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+	unsafe { VirtualQuery(address as *const c_void, &mut info, std::mem::size_of_val(&info)) != 0 && info.State == MEM_COMMIT && info.Protect & 0xF0 != 0 }
+}
+
+/// Logs every table that starts like a context vtable, whether or not Map matches.
+fn find_tables(reference: &Reference, verbose: bool) -> Vec<[usize; 3]> {
+	let mut tables: Vec<[usize; 3]> = Vec::new();
+	let mut pattern = [0u8; 24];
+	for i in 0..3 {
+		pattern[i * 8..i * 8 + 8].copy_from_slice(&reference[i].to_le_bytes());
+	}
+	let process = unsafe { GetCurrentProcess() };
+	let mut buffer = vec![0u8; (4 << 20) + 32];
+	let (mut address, mut logged) = (0usize, 0);
+	let own = OWN.lock().unwrap().clone();
+	loop {
+		let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+		if unsafe { VirtualQuery(address as *const c_void, &mut info, std::mem::size_of_val(&info)) } == 0 {
+			break;
+		}
+		let (base, size) = (info.BaseAddress as usize, info.RegionSize);
+		address = base.saturating_add(size);
+		if info.State != MEM_COMMIT || info.Protect & 0x0E == 0 || info.Protect & 0x100 != 0 {
+			continue;
+		}
+		let mut offset = 0;
+		while offset < size {
+			let want = (size - offset).min(buffer.len());
+			let mut read = 0;
+			if unsafe { ReadProcessMemory(process, (base + offset) as *const c_void, buffer.as_mut_ptr().cast(), want, &mut read) } != 0 {
+				for hit in memchr::memmem::find_iter(&buffer[..read], &pattern) {
+					let at = base + offset + hit;
+					if at % 8 != 0 || hit + 8 * 50 > read || (buffer.as_ptr() as usize..buffer.as_ptr() as usize + buffer.len()).contains(&at) {
+						continue;
+					}
+					let slots: Vec<usize> = (0..50).map(|i| usize::from_le_bytes(buffer[hit + i * 8..hit + i * 8 + 8].try_into().unwrap())).collect();
+					let same = (0..50).filter(|&i| i < 16 && slots[i] == reference[i]).count();
+					if (4..7).all(|i| slots[i] == reference[i]) && [MAP, UNMAP, UPDATE_SUBRESOURCE].iter().all(|&i| is_code(slots[i])) {
+						tables.push([slots[MAP], slots[UNMAP], slots[UPDATE_SUBRESOURCE]]);
+					}
+					if !verbose || logged >= 40 {
+						continue;
+					}
+					log_line(&format!(
+						"diag: table {at:#x} own={} first16-equal={same}/16 map={:#x} (ref {:#x}) unmap={:#x} update={:#x}",
+						own.contains(&at),
+						slots[MAP],
+						reference[MAP],
+						slots[UNMAP],
+						slots[UPDATE_SUBRESOURCE]
+					));
+					logged += 1;
+				}
+			}
+			offset += buffer.len() - 32;
+		}
+	}
+	if verbose {
+		log_line(&format!("diag: {logged} candidate table(s)"));
+	}
+	tables
+}
+
+const SLOTS: usize = 64;
+static ORIGINALS: [[AtomicUsize; SLOTS]; 3] = [const { [const { AtomicUsize::new(0) }; SLOTS] }; 3];
+static HOOKED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static NEXT: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+
+macro_rules! entry_points {
+	($($i:literal),*) => {
+		const MAP_HOOKS: [MapFn; SLOTS] = [$({
+			unsafe extern "system" fn f(this: *mut c_void, resource: *mut c_void, sub: u32, kind: u32, flags: u32, out: *mut D3D11_MAPPED_SUBRESOURCE) -> i32 {
+				unsafe { map_with(std::mem::transmute(ORIGINALS[0][$i].load(Ordering::Acquire)), this, resource, sub, kind, flags, out) }
+			}
+			f as MapFn
+		}),*];
+		const UNMAP_HOOKS: [UnmapFn; SLOTS] = [$({
+			unsafe extern "system" fn f(this: *mut c_void, resource: *mut c_void, sub: u32) {
+				unsafe { unmap_with(std::mem::transmute(ORIGINALS[1][$i].load(Ordering::Acquire)), this, resource, sub) }
+			}
+			f as UnmapFn
+		}),*];
+		const UPDATE_HOOKS: [UpdateFn; SLOTS] = [$({
+			unsafe extern "system" fn f(this: *mut c_void, resource: *mut c_void, sub: u32, dst_box: *const c_void, src: *const c_void, row: u32, depth: u32) {
+				unsafe { update_with(std::mem::transmute(ORIGINALS[2][$i].load(Ordering::Acquire)), this, resource, sub, dst_box, src, row, depth) }
+			}
+			f as UpdateFn
+		}),*];
+	};
+}
+entry_points!(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63);
+
+const ROLES: [&str; 3] = ["Map", "Unmap", "UpdateSubresource"];
+
+/// Detours one function behind a context slot. `role` is 0 Map, 1 Unmap, 2 UpdateSubresource.
+fn hook_role(role: usize, raw: usize) -> bool {
+	let target = unsafe { crate::hook::resolve_thunks(raw) };
+	// An already detoured slot starts with our own jump; following it would hook the hook.
+	let ours = MAP_HOOKS.iter().map(|f| *f as usize).chain(UNMAP_HOOKS.iter().map(|f| *f as usize)).chain(UPDATE_HOOKS.iter().map(|f| *f as usize));
+	if ours.into_iter().any(|f| f == target) {
+		return false;
+	}
+	let mut hooked = HOOKED.lock().unwrap();
+	if hooked.contains(&target) {
+		return false;
+	}
+	hooked.push(target);
+	let index = NEXT[role].fetch_add(1, Ordering::Relaxed);
+	if index >= SLOTS {
+		log_line("detour: out of hook slots");
+		return false;
+	}
+	let hook = [MAP_HOOKS[index] as usize, UNMAP_HOOKS[index] as usize, UPDATE_HOOKS[index] as usize][role];
+	match unsafe { crate::hook::detour(target, hook, &ORIGINALS[role][index]) } {
+		Ok(()) => {
+			log_line(&format!("detour {} {target:#x} (slot held {raw:#x})", ROLES[role]));
+			true
+		}
+		Err(error) => {
+			log_line(&format!("detour {} {target:#x} failed: {error}", ROLES[role]));
+			false
+		}
+	}
+}
+
+/// Hooks every context implementation reachable from the vtables found in memory.
+fn hook_targets(reference: &Reference, verbose: bool) -> usize {
+	let mut added = 0;
+	for [map, unmap, update] in find_tables(reference, verbose) {
+		for (role, address) in [map, unmap, update].into_iter().enumerate() {
+			if hook_role(role, address) {
+				added += 1;
+			}
+		}
+	}
+	added
+}
+
+pub fn install() -> Result<(), String> {
+	let references = references();
+	let Some(reference) = references.first().copied() else {
+		return Err("could not create any D3D11 device to learn the context layout".into());
+	};
+	crate::style::refresh();
+	crate::cursor::find_window();
+	let started = std::time::Instant::now();
+	let first = hook_targets(&reference, true);
+	log_line(&format!("install: hooked {first} function(s), scan took {} ms", started.elapsed().as_millis()));
+	// Phoenix creates devices later; their vtable copies can point at more implementations.
+	std::thread::spawn(move || {
+		let mut tick = 0u32;
+		loop {
+			std::thread::sleep(std::time::Duration::from_secs(2));
+			check_map_flag();
+			let changed = crate::style::refresh();
+			crate::cursor::find_window();
+			let n = hook_targets(&reference, false);
+			tick += 1;
+			// Repaint what was drawn before the hooks (twice, as devices appear late) and after theme edits.
+			if changed || tick == 1 || tick == 3 {
+				crate::cursor::force_redraw();
+			}
+			log_line(&format!(
+				"calls: map {} unmap {} unmap-with-data {} update {}",
+				MAP_CALLS.load(Ordering::Relaxed),
+				UNMAP_CALLS.load(Ordering::Relaxed),
+				UNMAP_DATA.load(Ordering::Relaxed),
+				UPDATE_CALLS.load(Ordering::Relaxed)
+			));
+			if n > 0 {
+				log_line(&format!("rescan: hooked {n} new function(s)"));
+			}
+		}
+	});
+	Ok(())
+}

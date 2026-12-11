@@ -80,3 +80,33 @@ The next native x64 acceptance check is for **Phoenix itself** to draw Nocturneâ
 The Windows x64 cross-check of `desktop-core` found dependencies on the Apple ARM64 hook module and the ARM64 GPUI ABI. The CSS engine is available to the Windows launcher independently. Reusing the current desktop paint code requires a Windows integration with the GPUI ABI, access to the paint state for the target element, and a way to redraw after removing the rule.
 
 On 2026-12-11 the packaged x64 picker ran under Wine 11.23 against a local Win32 fixture with a child button. Picking the button and picking the surrounding window both returned `E_NOTIMPL`. This Wine version lacks the UI Automation raw view walker and point lookup used by the picker. Neither run produced a control inventory.
+
+## Locating Phoenix functions on x64
+
+`scripts/locate-phoenix-win-function.py Discord.exe "<literal>"` resolves a string literal to the function that loads it. It scans `.text` for RIP-relative `lea` instructions and maps each hit to a function through `.pdata`. On Phoenix 2.0.101321 x64, three DirectX anchors (`Creating DirectX renderer`, `Creating DirectX render pipelines`, `Setting swap chain for DirectComposition`) each resolve to exactly one function, so a runtime locator is feasible without hardcoded addresses. The binary is a single static executable with `.pdata` unwind data, which gives function bounds. Hooking those functions and reading the GPUI scene still need an x64 hook engine and the Windows GPUI layouts, and the paint path needs an in-process runtime, neither of which exists yet.
+
+## Runtime probe result
+
+On 2026-12-11 `BetterDiscord.exe --probe` loaded `betterdiscord_windows.dll` into the installed Windows x64 Phoenix. The DLL resolved `Creating DirectX renderer`, `Creating DirectX render pipelines` and `Setting swap chain for DirectComposition` to one function each, over 1,892,614 `.pdata` entries, in 860 ms, and hooked nothing. Injection with `CreateRemoteThread` and the in-process anchor scan both work.
+
+The Windows `Quad` layout comes from the shipped HLSL (`shaders.hlsl` in gpui-pre-windows): order, border style, bounds, content mask, background, border color, corner radii, border widths. It matches the `scene.rs` field order in gpui-pre. Offsets still need confirming against Phoenix's fork. Phoenix's binary has no `insert_primitive` symbol or string, so the Quad paint hook needs a different anchor, for example the renderer function that uploads the quad buffer.
+
+## D3D11 quad rewrite in Phoenix (verified)
+
+On 2026-12-11 the injected DLL recolored Phoenix's own channel rows to `#222842`, on both the hovered row and the selected row, with no crash. The method:
+
+- GPUI uploads its scene through D3D11 dynamic structured buffers. The `Quad` buffer has stride 160 (1024 elements). Other strides (112, 96, 64, 56, 40) are sprites, shadows and other primitives.
+- Every `ID3D11DeviceContext` has its own heap copy of the vtable, and Phoenix resets patched vtable slots, so vtable patching is unreliable. The probe instead finds context vtables in memory (the first 24 bytes match a reference context, slots 4..6 match, and slots 14, 15 and 48 point at executable code), follows `jmp` thunks, and puts inline detours (`hook.rs`, iced-x86) on the `Map`, `Unmap` and `UpdateSubresource` bodies. Each target gets its own trampoline and its original pointer is stored before the jump goes live. The rescan skips the probe's own hook stubs; hooking them stacks detours.
+- Quad layout (40 u32 words): 0 order, 1 border style, 2..5 bounds, 6..9 content mask, 10 background tag (0 solid), 12..15 solid HSLA, 28..31 border color, 32..35 corner radii, 36..39 border widths. Coordinates are logical pixels and match UIA bounds.
+- Channel rows are solid quads about 343x32 at x=80 with alpha 0.122 (idle), animating through 0.161 to 0.2 on hover. Recoloring rewrites words 12..15 in place at `Unmap`, so a row returns to its original colour when the quad stops matching.
+- The match is a size filter (width 300..440, height 28..40). The pointer position tells the hovered row from the selected one (see below).
+
+## CSS-driven rows and autoloading
+
+`BetterDiscord.exe --runtime` (with `--launch`, or attached to a running Phoenix) loads `betterdiscord_windows.dll` into Phoenix once its window is visible, so no separate injector run is needed. The runtime reads `*.theme.css` from the themes folder (`<profile>\themes`, `%APPDATA%\BetterDiscord Phoenix\themes` by default, or `BD_THEMES_DIR`), falls back to the bundled Nocturne when there are none, and re-reads the folder every 2 seconds.
+
+Each solid sidebar quad of row size is computed as a `#ch-wrap` node. It is `:hover` when the pointer (`GetCursorPos`, in logical pixels) is inside the quad, and selected otherwise. A computed `background-color` replaces the quad's colour and `border-top-left-radius` its corner radii. With no matching rule the quad keeps Phoenix's colour, and a selected row with no rule of its own takes the hover look. Phoenix does not redraw when the pointer leaves the selected row, so a hover-only colour there would linger and then snap back to gray. DM rows also use `#ch-wrap` for now. Text colour is not restyled yet.
+
+### Surfaces
+
+The big regions are solid quads too, told apart by position and size (window at 0,0; sidebar at x about 73; chat at x about 432; member list at the right; message box as two quads of height 58 and 56; user card with radius at the bottom left). The runtime names each with the id Nocturne's rules use (`#root`, `#sidebar-nav`, `#chat-messages-section`, `#members-list`, `#composer-edge`, `#composer-field`, `#user-panels`) and paints its computed `background-color`. The channel header is part of the chat quad and cannot be painted apart from it yet.
