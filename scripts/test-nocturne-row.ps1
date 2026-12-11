@@ -85,7 +85,8 @@ function Read-RowColors {
     }
 }
 
-Write-Host 'This measures the effect of an existing bd-rs native row styling build.'
+Write-Host 'Run this only with a bd-rs build that can apply and clear a native row style.'
+Write-Host 'The test samples colors. It does not apply the style.'
 Write-Host 'Keep the channel list and window position fixed. Leave the test theme off for the first capture.'
 $previousDpi = [BD.RowPaintProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
@@ -127,6 +128,11 @@ try {
 
     Write-Host "Target    $($before.Target) -> $($applied.Target) -> $($cleared.Target)"
     Write-Host "Neighbor  $($before.Neighbor) -> $($applied.Neighbor) -> $($cleared.Neighbor)"
+    if ($applied.Target -eq $before.Target -and $cleared.Target -eq $before.Target -and
+        $applied.Neighbor -eq $before.Neighbor -and $cleared.Neighbor -eq $before.Neighbor) {
+        Write-Host "NO COLOR CHANGE. The target stayed $($before.Target). A successful paint test must reach $expected."
+        exit 1
+    }
     if ($applied.Target -ne $expected -or $cleared.Target -ne $before.Target -or
         $applied.Neighbor -ne $before.Neighbor -or $cleared.Neighbor -ne $before.Neighbor) {
         throw 'FAIL. The target change, restoration, or neighboring row did not match the expected colors.'
