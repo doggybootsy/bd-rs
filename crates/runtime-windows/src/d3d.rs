@@ -261,32 +261,31 @@ static TOKENS_SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 /// and press. The theme names each.
 fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
 	let is = |h: f32, s: f32, l: f32| (hsla[0] - h).abs() < 0.004 && (hsla[1] - s).abs() < 0.004 && (hsla[2] - l).abs() < 0.004;
-	if hsla[3] >= 0.99 {
-		if is(0.633, 0.068, 0.143) {
-			Some("bg-profile")
-		} else if is(0.639, 0.064, 0.184) {
-			Some("bg-profile-card")
-		} else if is(0.667, 0.053, 0.075) {
-			Some("bg-tertiary")
-		} else if is(0.667, 0.071, 0.110) {
-			Some("bg-primary")
-		} else if is(0.667, 0.059, 0.133) {
-			Some("bg-secondary")
-		} else if is(0.667, 0.065, 0.151) {
-			Some("bg-floating")
-		} else if is(0.653, 0.856, 0.647) {
-			Some("accent")
-		} else if is(0.110, 1.000, 0.486) {
-			Some("mention-bar")
-		} else {
-			None
-		}
-	} else if hsla[3] > 0.0 && is(0.667, 0.040, 0.608) {
+	if hsla[3] <= 0.0 {
+		return None;
+	}
+	if is(0.667, 0.040, 0.608) {
 		Some("overlay")
-	} else if hsla[3] > 0.0 && is(0.653, 0.856, 0.647) {
-		Some("accent-soft")
-	} else if hsla[3] > 0.0 && is(0.110, 1.000, 0.486) {
-		Some("mention")
+	} else if is(0.110, 1.000, 0.486) {
+		Some(if hsla[3] >= 0.99 { "mention-bar" } else { "mention" })
+	} else if is(0.653, 0.856, 0.647) {
+		Some(if hsla[3] >= 0.99 { "accent" } else { "accent-soft" })
+	} else if is(0.000, 0.000, 1.000) && hsla[3] < 0.5 {
+		Some("overlay-light")
+	} else if is(0.633, 0.068, 0.143) {
+		Some("bg-profile")
+	} else if is(0.639, 0.064, 0.184) {
+		Some("bg-profile-card")
+	} else if is(0.667, 0.053, 0.075) {
+		Some("bg-tertiary")
+	} else if is(0.667, 0.071, 0.110) {
+		Some("bg-primary")
+	} else if is(0.667, 0.059, 0.133) {
+		Some("bg-secondary")
+	} else if is(0.667, 0.059, 0.167) {
+		Some("bg-menu")
+	} else if is(0.667, 0.065, 0.151) {
+		Some("bg-floating")
 	} else {
 		None
 	}
@@ -309,7 +308,8 @@ unsafe fn restyle_token(q: *mut u32) {
 				log_line(&format!("token #{id} was hsla {hsla:?} -> {:?}", style.hsla));
 			}
 		}
-		let translucent = matches!(id, "overlay" | "accent-soft" | "mention");
+		// Fading quads and the translucent tokens keep Discord's alpha unless the theme gives its own.
+		let translucent = hsla[3] < 0.99 || matches!(id, "overlay" | "accent-soft" | "mention" | "overlay-light");
 		let alpha = if translucent && style.hsla[3] >= 0.999 { hsla[3] } else { style.hsla[3] };
 		for (k, value) in [style.hsla[0], style.hsla[1], style.hsla[2], alpha].iter().enumerate() {
 			*q.add(12 + k) = value.to_bits();

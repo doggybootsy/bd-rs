@@ -122,6 +122,15 @@
 		background-color: rgba(123, 140, 255, 0.1);
 	}
 
+	/* Menus, dropdowns and popouts, and the white hover tint. */
+	#bg-menu {
+		background-color: var(--nt-bg-4);
+	}
+
+	#overlay-light {
+		background-color: var(--nt-accent);
+	}
+
 	#mention-bar {
 		background-color: var(--nt-accent);
 	}
