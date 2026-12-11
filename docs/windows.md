@@ -70,3 +70,5 @@ Both Windows architectures cross-compiled, and the installer hash-checked and un
 The Win32 window tree is available outside the renderer. In-client CSS, GPUI element inspection, per-frame plugin events and embedded settings still need a Windows renderer integration. A live Phoenix session on native Windows ARM64 is pending verification.
 
 The x64 kit also includes `pick-channel.cmd`. It runs `BetterDiscord.exe --pick-control` and reports the Windows UI Automation control types and sizes at a point inside the Phoenix window. The picker cross-compiles for x64. Its ability to identify an actual Phoenix channel row still needs verification.
+
+On 2026-12-11 the packaged x64 picker ran under Wine 11.23 against a local Win32 fixture with a child button. Picking the button and picking the surrounding window both returned `E_NOTIMPL`. This Wine version lacks the UI Automation raw view walker and point lookup used by the picker. Neither run produced a control inventory.
