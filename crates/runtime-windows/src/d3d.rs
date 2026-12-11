@@ -297,7 +297,10 @@ fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
 unsafe fn restyle_token(q: *mut u32) {
 	unsafe {
 		let hsla = [f32::from_bits(*q.add(12)), f32::from_bits(*q.add(13)), f32::from_bits(*q.add(14)), f32::from_bits(*q.add(15))];
-		let Some(id) = token_id(hsla) else { return };
+		let Some(id) = token_id(hsla) else {
+			log_unmapped(q, hsla);
+			return;
+		};
 		let Some(style) = crate::style::node_style(id, 0) else { return };
 		{
 			let mut seen = TOKENS_SEEN.lock().unwrap();
@@ -310,6 +313,28 @@ unsafe fn restyle_token(q: *mut u32) {
 		let alpha = if translucent && style.hsla[3] >= 0.999 { hsla[3] } else { style.hsla[3] };
 		for (k, value) in [style.hsla[0], style.hsla[1], style.hsla[2], alpha].iter().enumerate() {
 			*q.add(12 + k) = value.to_bits();
+		}
+	}
+}
+
+static UNMAPPED_SEEN: Mutex<Vec<[i32; 4]>> = Mutex::new(Vec::new());
+
+/// Logs each colour no token claims, once, with one example quad, so browsing the app
+/// lists what still needs a name.
+unsafe fn log_unmapped(q: *mut u32, hsla: [f32; 4]) {
+	unsafe {
+		let f = |k: usize| f32::from_bits(*q.add(k));
+		if hsla[3] < 0.02 || f(4) < 2.0 || f(5) < 2.0 {
+			return;
+		}
+		let key = [(hsla[0] * 500.0) as i32, (hsla[1] * 200.0) as i32, (hsla[2] * 200.0) as i32, (hsla[3] * 20.0) as i32];
+		let mut seen = UNMAPPED_SEEN.lock().unwrap();
+		if seen.len() < 600 && !seen.contains(&key) {
+			seen.push(key);
+			log_line(&format!(
+				"unmapped hsla {:.3} {:.3} {:.3} {:.2} x {} y {} w {} h {} radius {}",
+				hsla[0], hsla[1], hsla[2], hsla[3], f(2), f(3), f(4), f(5), f(32)
+			));
 		}
 	}
 }
