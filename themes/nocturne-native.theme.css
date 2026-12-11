@@ -103,4 +103,22 @@
 	#overlay {
 		background-color: var(--nt-accent);
 	}
+
+	/* The DM profile column and its cards, the translucent blurple behind
+	   @mention chips, and the gold behind messages that mention you. */
+	#bg-profile {
+		background-color: var(--nt-bg-3);
+	}
+
+	#bg-profile-card {
+		background-color: var(--nt-bg-4);
+	}
+
+	#accent-soft {
+		background-color: var(--nt-accent);
+	}
+
+	#mention {
+		background-color: rgba(123, 140, 255, 0.1);
+	}
 }

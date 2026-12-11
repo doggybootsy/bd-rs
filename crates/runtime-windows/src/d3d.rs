@@ -256,12 +256,17 @@ fn palette(i: usize) -> (f32, f32) {
 
 static TOKENS_SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-/// Phoenix reuses a few colours for everything: five surface greys, its blurple, and one
-/// translucent grey laid over things for every hover and press. The theme names each.
+/// Phoenix reuses a few colours for everything: surface greys, its blurple (solid and
+/// translucent), mention gold, and one translucent grey laid over things for every hover
+/// and press. The theme names each.
 fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
 	let is = |h: f32, s: f32, l: f32| (hsla[0] - h).abs() < 0.004 && (hsla[1] - s).abs() < 0.004 && (hsla[2] - l).abs() < 0.004;
 	if hsla[3] >= 0.99 {
-		if is(0.667, 0.053, 0.075) {
+		if is(0.633, 0.068, 0.143) {
+			Some("bg-profile")
+		} else if is(0.639, 0.064, 0.184) {
+			Some("bg-profile-card")
+		} else if is(0.667, 0.053, 0.075) {
 			Some("bg-tertiary")
 		} else if is(0.667, 0.071, 0.110) {
 			Some("bg-primary")
@@ -276,13 +281,17 @@ fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
 		}
 	} else if hsla[3] > 0.0 && is(0.667, 0.040, 0.608) {
 		Some("overlay")
+	} else if hsla[3] > 0.0 && is(0.653, 0.856, 0.647) {
+		Some("accent-soft")
+	} else if hsla[3] > 0.0 && is(0.110, 1.000, 0.486) {
+		Some("mention")
 	} else {
 		None
 	}
 }
 
-/// Paints a quad by its original colour. The overlay keeps Discord's alpha unless the theme
-/// gives its own.
+/// Paints a quad by its original colour. The translucent tokens keep Discord's alpha unless
+/// the theme gives its own.
 unsafe fn restyle_token(q: *mut u32) {
 	unsafe {
 		let hsla = [f32::from_bits(*q.add(12)), f32::from_bits(*q.add(13)), f32::from_bits(*q.add(14)), f32::from_bits(*q.add(15))];
@@ -295,7 +304,8 @@ unsafe fn restyle_token(q: *mut u32) {
 				log_line(&format!("token #{id} was hsla {hsla:?} -> {:?}", style.hsla));
 			}
 		}
-		let alpha = if id == "overlay" && style.hsla[3] >= 0.999 { hsla[3] } else { style.hsla[3] };
+		let translucent = matches!(id, "overlay" | "accent-soft" | "mention");
+		let alpha = if translucent && style.hsla[3] >= 0.999 { hsla[3] } else { style.hsla[3] };
 		for (k, value) in [style.hsla[0], style.hsla[1], style.hsla[2], alpha].iter().enumerate() {
 			*q.add(12 + k) = value.to_bits();
 		}
@@ -665,8 +675,8 @@ pub fn install() -> Result<(), String> {
 			crate::cursor::find_window();
 			let n = hook_targets(&reference, false);
 			tick += 1;
-			// Repaint what was drawn before the hooks (twice, as devices appear late) and after theme edits.
-			if changed || tick == 1 || tick == 3 {
+			// Repaint what was drawn before the hooks (a few times, as devices appear late) and after theme edits.
+			if changed || tick <= 5 {
 				crate::cursor::force_redraw();
 			}
 			log_line(&format!(
