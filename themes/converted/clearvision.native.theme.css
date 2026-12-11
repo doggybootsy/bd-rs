@@ -1,0 +1,24 @@
+/**
+ * @name ClearVision (native)
+ * @description Converted by `bd theme-convert` from the web theme ClearVision.
+ * Only its palette carries over; rules aimed at Discord's DOM, images and glass effects do not.
+ */
+
+@media (platform: desktop) {
+	#ch-wrap:hover {
+		background-color: #1e63b3;
+	}
+
+	#ch-wrap:selected {
+		background-color: #2780e6;
+	}
+
+	#accent,
+	#accent-soft,
+	#mention-bar,
+	#overlay,
+	#overlay-light {
+		background-color: #2780e6;
+	}
+
+}
