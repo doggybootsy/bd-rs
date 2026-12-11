@@ -2,6 +2,8 @@
 
 This should work on all platforms (Windows x64/arm64, Linux x64/arm64, macOS arm64, iOS, Andriod arm64, web via wasm)
 
+Windows implementation and acceptance criteria are tracked in [the Windows plan](docs/windows.md).
+
 Each desktop platform will basically be a wrapper for that calls Discord Phoenix. But it will act like its not the original phoenix instance.
 Or atleast macOS
 

@@ -1,6 +1,6 @@
 [package]
 name = "launcher"
-description = "BetterDiscord.app executable: patches the installed Phoenix (cached) and launches it"
+description = "BetterDiscord desktop launcher for Discord Phoenix"
 version.workspace = true
 edition.workspace = true
 
@@ -9,10 +9,25 @@ name = "BetterDiscord"
 path = "src/main.rs"
 
 [dependencies]
-patcher.workspace = true
 anyhow.workspace = true
-serde_json.workspace = true
 tracing.workspace = true
 betterdiscord.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+patcher.workspace = true
+serde_json.workspace = true
 plist.workspace = true
 libc.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "2", features = ["json"] }
+sha2 = "0.10"
+brotli-decompressor = "4"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+clap = { version = "4", features = ["derive"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

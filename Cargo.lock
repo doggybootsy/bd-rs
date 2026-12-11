@@ -3329,11 +3329,19 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "betterdiscord",
+ "brotli-decompressor",
+ "clap",
  "libc",
  "patcher",
  "plist",
+ "serde",
  "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
  "tracing",
+ "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

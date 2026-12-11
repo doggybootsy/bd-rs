@@ -1,0 +1,44 @@
+name: Windows launcher
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/launcher/**'
+      - 'crates/betterdiscord/**'
+      - 'plugins/**'
+      - 'Cargo.*'
+      - 'scripts/test-windows.ps1'
+      - '.github/workflows/windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            arch: x64
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }},wasm32-unknown-unknown
+      - run: cargo +stable test --locked -p launcher --target ${{ matrix.target }}
+      - run: cargo +stable build --locked --release -p launcher --target ${{ matrix.target }}
+      - working-directory: plugins
+        run: cargo +stable build --locked --release -p hello --target wasm32-unknown-unknown
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory kit
+          Copy-Item target/${{ matrix.target }}/release/BetterDiscord.exe, plugins/target/wasm32-unknown-unknown/release/hello.wasm, scripts/test-windows.ps1 -Destination kit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: betterdiscord-windows-${{ matrix.arch }}
+          path: kit/
