@@ -36,9 +36,11 @@
 
 <div class="app">
 	<div class="tabstrip" window-control="drag">
-		<IconButton icon={icon("pick")} active={session.picking.get()} onclick={move |_| session.toggle_pick()} />
-		<div class="sep"></div>
-		{#each TABS as (t, name) (name)}
+		{#if session.renderer.get()}
+			<IconButton icon={icon("pick")} active={session.picking.get()} onclick={move |_| session.toggle_pick()} />
+			<div class="sep"></div>
+		{/if}
+		{#each TABS.into_iter().filter(|(t, _)| session.renderer.get() || !matches!(t, Tab::Elements | Tab::Css)) as (t, name) (name)}
 			<text class="tab" class:active={session.tab.get() == t} onclick={move |_| session.set_tab(t)}>{name}</text>
 		{/each}
 		<div class="spacer"></div>

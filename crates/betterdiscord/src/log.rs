@@ -20,6 +20,9 @@ pub fn init_with_file(file: Option<std::path::PathBuf>) {
 	INIT.call_once(|| {
 		let filter = EnvFilter::try_from_env("BD_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
 		let stderr = fmt::layer().with_writer(std::io::stderr).with_target(true);
+		// Windows PowerShell can pass stderr through as literal text, including VT escape sequences.
+		#[cfg(windows)]
+		let stderr = stderr.with_ansi(false);
 		let file = file.and_then(|p| {
 			if let Some(dir) = p.parent() {
 				let _ = std::fs::create_dir_all(dir);

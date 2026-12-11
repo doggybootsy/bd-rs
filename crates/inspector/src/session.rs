@@ -212,7 +212,20 @@ fn live(path: &std::path::Path) -> bool {
 			.status()
 			.is_ok_and(|s| s.success())
 	}
-	#[cfg(not(unix))]
+	#[cfg(windows)]
+	{
+		use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+		use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+		let Ok(pid) = u32::try_from(pid) else { return false };
+		let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+		if handle.is_null() {
+			return false;
+		}
+		let result = unsafe { WaitForSingleObject(handle, 0) };
+		unsafe { CloseHandle(handle) };
+		result == WAIT_TIMEOUT
+	}
+	#[cfg(not(any(unix, windows)))]
 	{
 		let _ = pid;
 		true
@@ -600,6 +613,8 @@ struct Inner {
 pub struct Session {
 	pub status: State<String>,
 	pub connected: State<bool>,
+	/// The connected runtime exposes Phoenix renderer methods. Older hosts provide them by default.
+	pub renderer: State<bool>,
 	pub tab: State<Tab>,
 	pub auto_refresh: State<bool>,
 	pub info: State<Option<RuntimeInfo>>,
@@ -667,6 +682,7 @@ impl Session {
 		Session {
 			status: State::new("not connected".into()),
 			connected: State::new(false),
+			renderer: State::new(true),
 			tab: State::new(Settings::load(&discovery).tab),
 			target: State::new(Target::of(&discovery)),
 			running: State::new([false; 3]),
@@ -887,10 +903,15 @@ impl Session {
 					let v = result.unwrap_or(Value::Null);
 					match kind {
 						Pending::Hello => {
+							let renderer = v["renderer"].as_bool().unwrap_or(true);
+							self.renderer.set(renderer);
+							if !renderer && matches!(self.tab.get(), Tab::Elements | Tab::Css) {
+								self.tab.set(Tab::Views);
+							}
 							self.status.set(format!("connected · pid {}", v["pid"]));
 							self.call("logs.recent", Value::Null, Pending::Logs);
 							// the stylesheet being written applies from the start
-							self.call("css.set", json!({ "css": self.css_text.get() }), Pending::Ignore);
+							self.apply_css();
 							self.call("logs.subscribe", Value::Null, Pending::Ignore);
 							self.refresh();
 						}
@@ -1012,7 +1033,9 @@ impl Session {
 
 	pub fn select_view(&self, id: Option<u64>) {
 		self.view_selected.set(id);
-		self.call("views.highlight", json!({ "id": id }), Pending::Ignore);
+		if self.renderer.get() {
+			self.call("views.highlight", json!({ "id": id }), Pending::Ignore);
+		}
 	}
 
 	pub fn select_element(&self, id: Option<u64>) {
@@ -1156,7 +1179,7 @@ impl Session {
 
 	/// Send the CSS tab's stylesheet to BetterDiscord, which paints it.
 	pub fn apply_css(&self) {
-		if self.connected.get() {
+		if self.connected.get() && self.renderer.get() {
 			self.call("css.set", json!({ "css": self.css_text.get() }), Pending::Ignore);
 		}
 	}

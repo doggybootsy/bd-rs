@@ -15,7 +15,7 @@
 		<div class="toolbar">
 			<IconButton icon={icon("refresh")} onclick={move |_| session.refresh_views()} />
 			<IconButton icon={icon("clear")} onclick={move |_| session.select_view(None)} />
-			<text class="hint">AppKit views only. Phoenix's own UI is in Elements.</text>
+			<text class="hint">{if session.renderer.get() { "Native views. Phoenix elements are in Elements." } else { "Win32 windows owned by Phoenix." }}</text>
 		</div>
 		<div class="tree">
 			{#each session.views.get().iter().map(|w| (w.title.clone(), w.key, w.root.clone())) as (title, key, root)}
@@ -34,7 +34,7 @@
 				<Field name={k} value={v} />
 			{/each}
 		{:else}
-			<text class="empty">Select a view to inspect it and highlight it in BetterDiscord.</text>
+			<text class="empty">Select a view to inspect its properties.</text>
 		{/if}
 	</div>
 </div>

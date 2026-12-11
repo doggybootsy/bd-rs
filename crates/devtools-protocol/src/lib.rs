@@ -24,6 +24,9 @@
 //!   `pick.hover` [`PickEvent`] as the mouse moves over Phoenix, then
 //!   `pick.done` [`PickEvent`] on click or `pick.cancelled` on Esc/stop.
 
+#[cfg(feature = "server")]
+pub mod server;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -162,14 +165,17 @@ pub fn default_discovery_path() -> Option<PathBuf> {
 	if let Some(p) = std::env::var_os("BD_INSPECTOR_DISCOVERY") {
 		return Some(PathBuf::from(p));
 	}
-	let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?);
-	Some(if cfg!(target_os = "macos") {
-		home.join("Library/Application Support/BetterDiscord Phoenix/inspector.json")
-	} else if cfg!(windows) {
-		PathBuf::from(std::env::var_os("APPDATA")?).join("BetterDiscord Phoenix/inspector.json")
-	} else {
-		home.join(".local/share/betterdiscord-phoenix/inspector.json")
-	})
+	#[cfg(windows)]
+	return Some(PathBuf::from(std::env::var_os("APPDATA")?).join("BetterDiscord Phoenix/inspector.json"));
+	#[cfg(not(windows))]
+	{
+		let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?);
+		Some(if cfg!(target_os = "macos") {
+			home.join("Library/Application Support/BetterDiscord Phoenix/inspector.json")
+		} else {
+			home.join(".local/share/betterdiscord-phoenix/inspector.json")
+		})
+	}
 }
 
 /// A UI element of Phoenix's GPUI tree, as exposed through AccessKit.

@@ -35,7 +35,7 @@ pub fn cached(cache: &Path, arch: &str) -> Option<std::path::PathBuf> {
 			}
 			let version = version.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().ok()?;
 			let exe = e.path().join(EXE);
-			(exe.is_file() && e.path().join("discord-packaging.json").is_file()).then_some((version, e.metadata().ok()?.modified().ok()?, exe))
+			is_phoenix_exe(&exe).then_some((version, e.metadata().ok()?.modified().ok()?, exe))
 		})
 		.max()
 		.map(|(_, _, exe)| exe)
@@ -69,7 +69,7 @@ impl Package {
 		let cache = cache.join(arch);
 		let dest = cache.join(format!("{version}-{digest}"));
 		let exe = dest.join(EXE);
-		if exe.is_file() {
+		if is_phoenix_exe(&exe) {
 			return Ok(exe);
 		}
 		fs::create_dir_all(&cache)?;
@@ -98,7 +98,7 @@ impl Package {
 		unpack(brotli_decompressor::Decompressor::new(archive, 65536), &files)?;
 		match fs::rename(&files, &dest) {
 			Ok(()) => (),
-			Err(_) if exe.is_file() => (), // another launcher published the same complete build
+			Err(_) if is_phoenix_exe(&exe) => (), // another launcher published the same complete build
 			Err(e) => return Err(e).context("publishing verified Windows Phoenix package"),
 		}
 		Ok(exe)
@@ -131,17 +131,26 @@ fn unpack(reader: impl Read, files: &Path) -> Result<()> {
 		fs::create_dir_all(out.parent().context("missing package directory")?)?;
 		io::copy(&mut entry, &mut File::create_new(out)?)?;
 	}
+	ensure!(is_phoenix_exe(&files.join(EXE)), "incomplete or unrecognized Windows Phoenix package");
+	Ok(())
+}
+
+pub fn is_phoenix_exe(exe: &Path) -> bool {
+	let (Some(dir), Some(name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str())) else {
+		return false;
+	};
+	if !name.to_ascii_lowercase().starts_with("discord") || !exe.is_file() {
+		return false;
+	}
 	#[derive(Deserialize)]
 	struct Metadata {
 		platform: String,
 		runtime_executable: String,
 	}
-	let meta: Metadata = serde_json::from_reader(File::open(files.join("discord-packaging.json"))?)?;
-	ensure!(
-		meta.platform == "win" && meta.runtime_executable == EXE && files.join(EXE).is_file(),
-		"missing Windows Phoenix executable"
-	);
-	Ok(())
+	let meta = File::open(dir.join("discord-packaging.json"))
+		.ok()
+		.and_then(|f| serde_json::from_reader::<_, Metadata>(f).ok());
+	meta.is_some_and(|m| m.platform == "win" && m.runtime_executable.eq_ignore_ascii_case(name)) && dir.join("discord_media_core.dll").is_file()
 }
 
 #[cfg(test)]
@@ -179,6 +188,7 @@ mod tests {
 			("files/Discord.exe", b"fixture"),
 			("files/discord-packaging.json", META),
 			("files/modules/clips/helper.dll", b"helper"),
+			("files/discord_media_core.dll", b"media"),
 		]);
 		unpack(&bytes[..], dir.path()).unwrap();
 		assert_eq!(fs::read(dir.path().join("modules/clips/helper.dll")).unwrap(), b"helper");
@@ -210,6 +220,7 @@ mod tests {
 			fs::write(path.join(EXE), b"fixture").unwrap();
 			if version != "2.0.11" {
 				fs::write(path.join("discord-packaging.json"), META).unwrap();
+				fs::write(path.join("discord_media_core.dll"), b"fixture").unwrap();
 			}
 		}
 		assert_eq!(

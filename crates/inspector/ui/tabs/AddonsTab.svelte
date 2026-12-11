@@ -10,40 +10,42 @@
 <div class="panel">
 	<div class="toolbar">
 		<IconButton icon={icon("refresh")} onclick={move |_| session.refresh_addons()} />
-		<text class="hint">Switch themes and plugins on or off. It applies now and is kept for the next launch.</text>
+		<text class="hint">Changes apply now and are saved for the next launch.</text>
 	</div>
 	<div class="table">
-		<div class="section">
-			<text class="title">Themes</text>
-			<text class="where">{session.addons.get().themes_dir}</text>
-		</div>
-		<div class="tr head">
-			<text class="on">On</text>
-			<text class="name">Name</text>
-			<text class="ver">Version</text>
-			<text class="author">Author</text>
-			<text class="desc">Description</text>
-			<text class="file">File</text>
-		</div>
-		{#each session.addons.get().themes as t (t.file.clone())}
-			<div class="tr" class:off={!t.enabled}>
-				<div class="on">
-					<div class="box" class:checked={t.enabled} onclick={move |_| session.set_addon("theme", t.file.clone(), !t.enabled)}>{if t.enabled { "✓" } else { "" }}</div>
-				</div>
-				<text class="name">{t.name}</text>
-				<text class="ver">{t.version}</text>
-				<text class="author">{t.author}</text>
-				<div class="desc">
-					<text>{t.description}</text>
-					{#each t.errors as e (e.clone())}
-						<text class="err">{e}</text>
-					{/each}
-				</div>
-				<text class="file">{t.file}</text>
+		{#if session.renderer.get()}
+			<div class="section">
+				<text class="title">Themes</text>
+				<text class="where">{session.addons.get().themes_dir}</text>
 			</div>
-		{:else}
-			<text class="empty">No themes. Put .theme.css files in the folder above.</text>
-		{/each}
+			<div class="tr head">
+				<text class="on">On</text>
+				<text class="name">Name</text>
+				<text class="ver">Version</text>
+				<text class="author">Author</text>
+				<text class="desc">Description</text>
+				<text class="file">File</text>
+			</div>
+			{#each session.addons.get().themes as t (t.file.clone())}
+				<div class="tr" class:off={!t.enabled}>
+					<div class="on">
+						<div class="box" class:checked={t.enabled} onclick={move |_| session.set_addon("theme", t.file.clone(), !t.enabled)}>{if t.enabled { "✓" } else { "" }}</div>
+					</div>
+					<text class="name">{t.name}</text>
+					<text class="ver">{t.version}</text>
+					<text class="author">{t.author}</text>
+					<div class="desc">
+						<text>{t.description}</text>
+						{#each t.errors as e (e.clone())}
+							<text class="err">{e}</text>
+						{/each}
+					</div>
+					<text class="file">{t.file}</text>
+				</div>
+			{:else}
+				<text class="empty">No themes. Put .theme.css files in the folder above.</text>
+			{/each}
+		{/if}
 		<div class="section">
 			<text class="title">Plugins</text>
 		</div>

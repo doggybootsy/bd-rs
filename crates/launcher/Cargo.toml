@@ -29,5 +29,6 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+devtools-protocol = { workspace = true, features = ["server"] }
 clap = { version = "4", features = ["derive"] }
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Registry"] }

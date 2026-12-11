@@ -28,3 +28,6 @@ eframe = { version = "0.37", default-features = false, features = ["default_font
 
 [build-dependencies]
 ui-build = { path = "../ui-build" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

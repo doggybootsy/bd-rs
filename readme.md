@@ -34,6 +34,8 @@ BetterDiscord is a client modification for Discord with endless flexibility and 
 
 # Installation
 
+For this repository's Windows Discord Phoenix port, follow the [Windows launcher and inspector guide](docs/windows.md).
+
 Download the installer for your operating system below. You can check [this page](https://docs.betterdiscord.app/users/getting-started/installation) for a more detailed guide.
 
 [![Windows Installer][windows-badge]][windows-link] [![Mac Installer][mac-badge]][mac-link] [![Linux Installer][linux-badge]][linux-link]

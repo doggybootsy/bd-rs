@@ -1351,8 +1351,10 @@ name = "devtools-protocol"
 version = "0.1.0"
 dependencies = [
  "css",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3147,6 +3149,7 @@ dependencies = [
  "ui",
  "ui-build",
  "ui-gpui",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3331,6 +3334,7 @@ dependencies = [
  "betterdiscord",
  "brotli-decompressor",
  "clap",
+ "devtools-protocol",
  "libc",
  "patcher",
  "plist",

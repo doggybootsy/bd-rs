@@ -1,22 +1,33 @@
-//! Windows launcher and out-of-process plugin host for the Phoenix session it starts.
+//! Run the out-of-process plugin host for an existing or managed Windows Phoenix session.
 use super::package;
+use super::process::{Session, visible_windows};
 use anyhow::{Context, Result, bail};
 use betterdiscord::plugins::PluginHost;
 use clap::Parser;
 use std::collections::HashSet;
 use std::fs::{self, File};
+use std::os::windows::io::OwnedHandle;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-use std::time::Duration;
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
-
+use std::sync::{Arc, Mutex};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 #[derive(Parser)]
 #[command(name = "BetterDiscord", about = "Run Windows Discord Phoenix with BetterDiscord plugins")]
 struct Args {
 	/// Download the latest stable Phoenix for this architecture and print its path, without starting it.
 	#[arg(long)]
 	prepare: bool,
+	/// Start the cached copy with a separate data directory. Phoenix registers discord:// in this Windows account.
+	#[arg(long, conflicts_with = "prepare")]
+	launch: bool,
+	/// Use the visible windows of this already running Phoenix process.
+	#[arg(long, conflicts_with_all = ["prepare", "launch"])]
+	pid: Option<u32>,
+	/// Allow the local BD inspector to view native windows and manage this session's plugins.
+	#[arg(long, conflicts_with = "prepare")]
+	inspector: bool,
 	/// Keep the executable cache, data, plugins and logs in this directory.
 	#[arg(long, value_name = "DIRECTORY")]
 	profile: Option<PathBuf>,
@@ -41,22 +52,13 @@ pub fn run() -> Result<ExitCode> {
 		a => bail!("unsupported Windows architecture {a}"),
 	};
 	let cache = local.join("app");
-	let exe = if !args.prepare
-		&& let Some(exe) = package::cached(&cache, arch)
-	{
-		exe
-	} else {
-		package::prepare(&cache, arch)?
-	};
 	if args.prepare {
-		println!("{}", exe.display());
+		println!("{}", package::prepare(&cache, arch)?.display());
 		return Ok(ExitCode::SUCCESS);
 	}
-
-	let data = local.join("data");
 	let plugins = profile.join("plugins");
 	let storage = profile.join("plugin-data");
-	for dir in [&data, &plugins, &storage] {
+	for dir in [&local, &plugins, &storage] {
 		fs::create_dir_all(dir)?;
 	}
 	let lock = File::options()
@@ -65,67 +67,109 @@ pub fn run() -> Result<ExitCode> {
 		.truncate(false)
 		.open(local.join("session.lock"))?;
 	lock.try_lock().context("another BD launcher is using this profile")?;
-	let mut child = Command::new(&exe)
-		.current_dir(exe.parent().context("missing Phoenix directory")?)
-		.env("LIBDISCORD_DATA_DIR", &data)
-		.spawn()
-		.with_context(|| format!("starting {}", exe.display()))?;
-	tracing::info!(pid = child.id(), "launched Windows Phoenix");
-	let mut host = PluginHost::new(storage);
+	let session = if args.launch {
+		let exe = match package::cached(&cache, arch) {
+			Some(exe) => exe,
+			None => package::prepare(&cache, arch)?,
+		};
+		check_protocol_owner(&exe)?;
+		let data = local.join("data");
+		fs::create_dir_all(&data)?;
+		let child = Command::new(&exe)
+			.current_dir(exe.parent().context("missing Phoenix directory")?)
+			.env("LIBDISCORD_DATA_DIR", &data)
+			.spawn()
+			.with_context(|| format!("starting {}", exe.display()))?;
+		Session {
+			image: exe,
+			pid: child.id(),
+			handle: OwnedHandle::from(child),
+		}
+	} else {
+		Session::running(args.pid)?
+	};
+	tracing::info!(pid = session.pid, "observing Windows Phoenix");
+	let host = Arc::new(Mutex::new(PluginHost::new(storage)));
 	let mut started = false;
 	let mut previous = HashSet::new();
 	let result = loop {
-		match child.try_wait() {
-			Ok(Some(status)) => break Ok(status),
+		match session.wait(150) {
+			Ok(Some(code)) => break Ok(code),
 			Err(e) => break Err(e),
 			Ok(None) => (),
 		}
-		let current = visible_windows(child.id());
+		let current = match visible_windows(session.pid) {
+			Ok(windows) => windows,
+			Err(e) => break Err(e),
+		};
 		if !current.is_empty() && !started {
-			host.load_dir(&plugins);
-			host.start_all();
+			{
+				let mut h = host.lock().unwrap();
+				h.load_dir(&plugins);
+				h.start_all();
+			}
+			if args.inspector
+				&& let Err(e) = super::inspector::start(&profile, plugins.clone(), host.clone(), session.pid, session.image.clone())
+			{
+				tracing::warn!("inspector startup failed: {e}");
+			}
 			started = true;
 		}
-		if host.wants("window") {
+		let mut h = host.lock().unwrap();
+		if h.wants("window") {
 			for window in current.difference(&previous) {
-				host.emit("window", &format!(r#"{{"id":{window}}}"#));
+				h.emit("window", &format!(r#"{{"id":{window}}}"#));
 			}
 		}
 		previous = current;
-		std::thread::sleep(Duration::from_millis(150));
 	};
 	if started {
-		host.stop_all();
+		host.lock().unwrap().stop_all();
 	}
 	let status = result.context("waiting for Windows Phoenix")?;
 	tracing::info!(%status, "Windows Phoenix exited");
-	if !status.success() {
-		bail!("Phoenix exited with {status}");
+	if status != 0 || !started {
+		bail!("Phoenix exited with code {status}; client window observed: {started}");
 	}
 	Ok(ExitCode::SUCCESS)
 }
 
-fn visible_windows(pid: u32) -> HashSet<usize> {
-	struct Scan {
-		pid: u32,
-		windows: HashSet<usize>,
-	}
-	unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
-		// EnumWindows calls this synchronously with the Scan supplied below.
-		let scan = unsafe { &mut *(data as *mut Scan) };
-		let mut owner = 0;
-		unsafe { GetWindowThreadProcessId(hwnd, &mut owner) };
-		if owner == scan.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
-			scan.windows.insert(hwnd as usize);
+/// Phoenix registers its own URL handler on Windows startup. Preserve a pre-existing handler.
+fn check_protocol_owner(exe: &Path) -> Result<()> {
+	use windows_sys::Win32::System::Registry::{KEY_READ, RegCloseKey, RegOpenKeyExW};
+	let scheme: Vec<u16> = r"Software\Classes\discord".encode_utf16().chain(Some(0)).collect();
+	let command: Vec<u16> = r"shell\open\command".encode_utf16().chain(Some(0)).collect();
+	let want = format!(r#""{}" --url -- "%1""#, exe.display());
+	// Phoenix writes HKCU directly. Check that hive explicitly, including when the merged view omits it.
+	for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+		let mut key = std::ptr::null_mut();
+		match unsafe { RegOpenKeyExW(root, scheme.as_ptr(), 0, KEY_READ, &mut key) } {
+			ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => continue,
+			ERROR_SUCCESS => (),
+			code => return Err(std::io::Error::from_raw_os_error(code as i32)).context("checking the discord:// association"),
 		}
-		1
+		let mut buf = vec![0u16; 32768];
+		let mut bytes = (buf.len() * 2) as u32;
+		let result = unsafe {
+			RegGetValueW(
+				key,
+				command.as_ptr(),
+				std::ptr::null(),
+				RRF_RT_REG_SZ,
+				std::ptr::null_mut(),
+				buf.as_mut_ptr().cast(),
+				&mut bytes,
+			)
+		};
+		unsafe { RegCloseKey(key) };
+		if result == ERROR_SUCCESS && String::from_utf16_lossy(&buf[..(bytes as usize / 2).saturating_sub(1)]).eq_ignore_ascii_case(&want) {
+			return Ok(());
+		}
+		bail!(
+			"This account already has a discord:// registration. Open Phoenix normally and run BetterDiscord without --launch, or launch the cached copy in a separate Windows test account."
+		);
 	}
-	let mut scan = Scan {
-		pid,
-		windows: HashSet::new(),
-	};
-	unsafe { EnumWindows(Some(visit), (&mut scan as *mut Scan) as LPARAM) };
-	scan.windows
+	Ok(())
 }
 
 #[cfg(test)]
@@ -155,12 +199,12 @@ mod tests {
 		};
 		assert!(!hwnd.is_null());
 		let pid = std::process::id();
-		assert!(!visible_windows(pid).contains(&(hwnd as usize)));
+		assert!(!visible_windows(pid).unwrap().contains(&(hwnd as usize)));
 		unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-		assert!(visible_windows(pid).contains(&(hwnd as usize)));
-		assert!(!visible_windows(0).contains(&(hwnd as usize)));
+		assert!(visible_windows(pid).unwrap().contains(&(hwnd as usize)));
+		assert!(!visible_windows(0).unwrap().contains(&(hwnd as usize)));
 		unsafe { ShowWindow(hwnd, SW_HIDE) };
-		assert!(!visible_windows(pid).contains(&(hwnd as usize)));
+		assert!(!visible_windows(pid).unwrap().contains(&(hwnd as usize)));
 		unsafe { DestroyWindow(hwnd) };
 	}
 }

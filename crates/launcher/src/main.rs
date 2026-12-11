@@ -3,6 +3,10 @@ mod macos;
 #[cfg(any(windows, all(test, not(target_os = "macos"))))]
 mod package;
 #[cfg(windows)]
+mod inspector;
+#[cfg(windows)]
+mod process;
+#[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "macos")]

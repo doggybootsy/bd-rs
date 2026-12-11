@@ -8,3 +8,9 @@ edition.workspace = true
 css = { path = "../css" }
 serde.workspace = true
 serde_json.workspace = true
+
+getrandom = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+
+[features]
+server = ["dep:getrandom", "dep:tempfile"]

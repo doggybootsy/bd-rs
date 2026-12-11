@@ -1,152 +1,36 @@
 //! Inspector server: newline-delimited JSON over 127.0.0.1 (see
 //! `crates/devtools-protocol`). Enabled with `BD_INSPECTOR=1`.
 
+pub use devtools_protocol::server::broadcast;
+use devtools_protocol::server::{Writer, send};
 use devtools_protocol::*;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::Once;
 use std::time::Instant;
 
 static START: Once = Once::new();
-/// Authenticated client writers, for server-initiated events.
-static CLIENTS: Mutex<Vec<Arc<Mutex<TcpStream>>>> = Mutex::new(Vec::new());
-
-/// Send an event to every connected (authenticated) inspector.
-pub fn broadcast(event: &str, data: Value) {
-	let msg = ServerMsg::Event { event: event.into(), data };
-	let mut clients = CLIENTS.lock().unwrap();
-	clients.retain(|w| send(w, &msg).is_ok());
-}
 
 pub fn start() {
 	START.call_once(|| {
 		if std::env::var("BD_INSPECTOR").ok().as_deref() != Some("1") {
 			return;
 		}
-		if let Err(e) = start_inner() {
-			betterdiscord::status::set("inspector", false, e.clone());
-			tracing::warn!(target: "bd::inspector", "inspector server not started: {e}");
+		let result = default_discovery_path()
+			.ok_or_else(|| "no discovery path".to_string())
+			.and_then(|path| server::start(&path, json!({}), handle).map_err(|e| e.to_string()));
+		match result {
+			Ok(port) => {
+				betterdiscord::status::set("inspector", true, format!("127.0.0.1:{port}"));
+				tracing::info!(target: "bd::inspector", port, "inspector server listening");
+			}
+			Err(e) => {
+				betterdiscord::status::set("inspector", false, e.clone());
+				tracing::warn!(target: "bd::inspector", "inspector server not started: {e}");
+			}
 		}
 	});
 }
 
-fn token() -> String {
-	use std::io::Read;
-	let mut b = [0u8; 16];
-	let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-	b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn start_inner() -> Result<(), String> {
-	let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-	let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-	let token = token();
-	let path = default_discovery_path().ok_or("no discovery path")?;
-	let disc = Discovery {
-		port,
-		token: token.clone(),
-		pid: std::process::id(),
-		protocol: PROTOCOL_VERSION,
-	};
-	{
-		use std::os::unix::fs::OpenOptionsExt;
-		if let Some(d) = path.parent() {
-			let _ = std::fs::create_dir_all(d);
-		}
-		let mut f = std::fs::OpenOptions::new()
-			.write(true)
-			.create(true)
-			.truncate(true)
-			.mode(0o600)
-			.open(&path)
-			.map_err(|e| e.to_string())?;
-		f.write_all(&serde_json::to_vec_pretty(&disc).unwrap()).map_err(|e| e.to_string())?;
-	}
-	betterdiscord::status::set("inspector", true, format!("127.0.0.1:{port}"));
-	tracing::info!(target: "bd::inspector", port, discovery = %path.display(), "inspector server listening");
-	let started = Instant::now();
-	std::thread::Builder::new()
-		.name("bd-inspector".into())
-		.spawn(move || {
-			for conn in listener.incoming().flatten() {
-				let token = token.clone();
-				let _ = std::thread::Builder::new().name("bd-inspector-conn".into()).spawn(move || {
-					let peer = conn.peer_addr().ok();
-					if let Err(e) = serve(conn, &token, started) {
-						tracing::debug!(target: "bd::inspector", ?peer, "connection closed: {e}");
-					}
-				});
-			}
-		})
-		.map_err(|e| e.to_string())?;
-	Ok(())
-}
-
-fn send(w: &Arc<Mutex<TcpStream>>, msg: &ServerMsg) -> std::io::Result<()> {
-	let mut line = serde_json::to_vec(msg).unwrap();
-	line.push(b'\n');
-	w.lock().unwrap().write_all(&line)
-}
-
-fn serve(conn: TcpStream, token: &str, started: Instant) -> std::io::Result<()> {
-	let writer = Arc::new(Mutex::new(conn.try_clone()?));
-	let reader = BufReader::new(conn);
-	let mut authed = false;
-	for line in reader.lines() {
-		let line = line?;
-		let req: Request = match serde_json::from_str(&line) {
-			Ok(r) => r,
-			Err(e) => {
-				send(
-					&writer,
-					&ServerMsg::Response {
-						id: 0,
-						result: None,
-						error: Some(format!("bad request: {e}")),
-					},
-				)?;
-				continue;
-			}
-		};
-		let result = if !authed {
-			if req.method == "hello" && req.params.get("token").and_then(Value::as_str) == Some(token) {
-				authed = true;
-				CLIENTS.lock().unwrap().push(writer.clone());
-				tracing::info!(target: "bd::inspector", "inspector connected");
-				Ok(json!({ "protocol": PROTOCOL_VERSION, "pid": std::process::id() }))
-			} else {
-				send(
-					&writer,
-					&ServerMsg::Response {
-						id: req.id,
-						result: None,
-						error: Some("unauthorized".into()),
-					},
-				)?;
-				return Ok(());
-			}
-		} else {
-			handle(&req, &writer, started)
-		};
-		let msg = match result {
-			Ok(v) => ServerMsg::Response {
-				id: req.id,
-				result: Some(v),
-				error: None,
-			},
-			Err(e) => ServerMsg::Response {
-				id: req.id,
-				result: None,
-				error: Some(e),
-			},
-		};
-		send(&writer, &msg)?;
-	}
-	Ok(())
-}
-
-/// Serialize to a JSON value (protocol types always serialize).
 fn plugin_entries() -> Vec<PluginEntry> {
 	crate::plugins::list()
 		.into_iter()
@@ -211,7 +95,7 @@ fn log_line(c: betterdiscord::log::Captured) -> LogLine {
 	}
 }
 
-fn handle(req: &Request, writer: &Arc<Mutex<TcpStream>>, started: Instant) -> Result<Value, String> {
+fn handle(req: &Request, writer: &Writer, started: Instant) -> Result<Value, String> {
 	match req.method.as_str() {
 		"runtime.info" => {
 			let info = RuntimeInfo {

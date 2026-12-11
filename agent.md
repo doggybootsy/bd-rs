@@ -12,6 +12,8 @@ a wasm-sandboxed plugin runtime, a CSS→GPUI theme engine, a dev suite.
 
 **Current targets:** macOS arm64 first, then iOS (sideloaded IPA).
 
+The Windows x64 and ARM64 port has its own [implementation and verification plan](docs/windows.md). Its launcher can observe an installed Phoenix through Win32 and host WASM plugins. Managed copies use a separate data directory, but Phoenix registers `discord://` at startup. The launcher checks the account's existing registration before starting a managed copy.
+
 ## Hard rules
 1. **No hardcoded addresses/offsets into Phoenix.** Locate everything at
    runtime from stable anchors: imported symbols (`__interpose`), ObjC class

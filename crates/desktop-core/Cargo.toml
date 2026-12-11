@@ -9,7 +9,7 @@ rustc-hash = "2.1"
 betterdiscord.workspace = true
 tracing.workspace = true
 libc.workspace = true
-devtools-protocol.workspace = true
+devtools-protocol = { workspace = true, features = ["server"] }
 css = { path = "../css" }
 ui = { path = "../ui" }
 settings = { path = "../settings" }
