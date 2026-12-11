@@ -33,7 +33,14 @@ Extract the test kit for your CPU and run `.\test-windows.ps1` from PowerShell. 
 
 ## Inspector
 
-Open Phoenix, then start `.\BetterDiscord.exe --inspector` in the extracted kit. Once it prints `Windows inspector listening`, start `.\bd-inspector.exe` in a second terminal in the same directory. **Native views** shows window handles, titles, classes, bounds, and children. **Console** streams BD logs, **Addons** toggles installed WASM plugins, and **Runtime** identifies the observed process. The connection stays on the local machine and requires a token.
+Open Phoenix and leave its window visible. From PowerShell in the extracted kit, run both lines below. The first opens the graphical inspector in its own window. The second connects the plugin host to Phoenix. Leave that PowerShell window open while inspecting.
+
+```powershell
+Start-Process .\bd-inspector.exe
+.\BetterDiscord.exe --inspector
+```
+
+If a launcher already shows `Windows inspector listening`, leave it open and run only the first line in another PowerShell window in the kit folder. In **BetterDiscord Inspector**, click **Native views**. A green **Desktop** indicator and a row for the visible Phoenix window confirm that the connection works. Selecting that row shows its Win32 class and dimensions. **Console** streams BD logs, **Addons** toggles installed WASM plugins, and **Runtime** identifies the observed process. The connection stays on the local machine and requires a token.
 
 To inspect the hello plugin after a smoke test, reuse the profile path printed by the script. In the first terminal run `.\BetterDiscord.exe --inspector --profile 'C:\path to\test profile'`. In the second run `.\bd-inspector.exe 'C:\path to\test profile\inspector.json'`.
 
@@ -41,6 +48,8 @@ To inspect the hello plugin after a smoke test, reuse the profile path printed b
 
 On 2026-12-11 the two-launch test passed on native Windows x64. Package preparation selected stable 2.0.101321. The launcher observed two separate sessions of the installed Phoenix. The hello plugin received window events, stopped on each exit, and persisted launch counts 1 and 2.
 
+The graphical inspector also passed its native Windows x64 check. The user opened the packaged inspector with PowerShell `Start-Process`. It connected to the observed Phoenix process, listed the live window under **Native views**, and displayed its `Zed::Window` class and 1722 × 1074 bounds. Win32 reported zero child windows for that view.
+
 Both Windows architectures cross-compiled, and the installer hash-checked and unpacked both official packages on Linux. The x64 inspector connection was tested under Wine with a Win32 test application. The inspector returned the parent and child window, streamed plugin logs and toggled the hello plugin live. A separate Wine test confirmed that starting a managed copy with a different existing `discord://` registration fails and leaves that registration intact.
 
-The Win32 window tree is available outside the renderer. In-client CSS, GPUI element inspection, per-frame plugin events and embedded settings still need a Windows renderer integration. Wine returned `E_NOTIMPL` while initializing DirectX for the graphical inspector. The inspector UI on native Windows x64 and a native ARM64 Phoenix session are pending verification.
+The Win32 window tree is available outside the renderer. In-client CSS, GPUI element inspection, per-frame plugin events and embedded settings still need a Windows renderer integration. A live Phoenix session on native Windows ARM64 is pending verification.
