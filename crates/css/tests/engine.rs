@@ -556,6 +556,32 @@ fn hot_reload_replace_and_remove() {
 	assert_eq!(style_of(&e, &t, ids[2]).get(P::Color), None);
 }
 
+#[test]
+fn nocturne_channel_hover_restores_the_base_background() {
+	let mut t = Tree::default();
+	let root = t.add(None, "div", |_| {});
+	let picked = t.add(Some(root), "div", |d| d.id = Some("ch-wrap"));
+	let neighbor = t.add(Some(root), "div", |d| d.id = Some("ch-wrap"));
+	let mut e = StyleEngine::new();
+	e.set_media(MediaContext {
+		platform: Platform::Windows,
+		..Default::default()
+	});
+	e.add_sheet(Origin::Base, "fixture", "#ch-wrap { background-color: #313338; }");
+	let (theme, _) = e.add_sheet(Origin::Theme, "Nocturne", include_str!("../../../themes/nocturne.theme.css"));
+
+	let base = rgb(0x31, 0x33, 0x38);
+	let hover = rgb(0x22, 0x28, 0x42);
+	t.0[picked].state = ElementState::HOVER;
+	assert_eq!(bg(&style_of(&e, &t, picked)), Some(&hover));
+	assert_eq!(bg(&style_of(&e, &t, neighbor)), Some(&base));
+	t.0[picked].state = 0;
+	assert_eq!(bg(&style_of(&e, &t, picked)), Some(&base));
+	t.0[picked].state = ElementState::HOVER;
+	assert!(e.remove_sheet(theme));
+	assert_eq!(bg(&style_of(&e, &t, picked)), Some(&base));
+}
+
 // ------------------------------------------------------------------ node styles as attributes
 
 #[test]

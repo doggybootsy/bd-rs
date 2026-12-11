@@ -19,7 +19,7 @@ The launcher uses the BD CSS engine to resolve a single `#bd-window-frame` node.
 2. Observe an already running Phoenix through Win32, or launch a managed copy with a dedicated data directory. Run the existing WASM plugin host for that session, deliver window events from Win32, and stop plugins when the client exits.
 3. Connect the desktop inspector to the session. Show the Win32 window tree, stream logs, and enable or disable WASM plugins while Phoenix is running.
 4. Verify each architecture on native Windows. Observe a visible Phoenix client over two launches, check window and stop callbacks on each launch, and verify that the plugin's launch count persists. Test the inspector against the same client.
-5. Integrate the Phoenix renderer when a Windows host interface becomes available. Acceptance requires a visible style change on a selected element in a real Windows client, frame events from the renderer, and working input in the embedded settings UI.
+5. Integrate the Phoenix renderer when a Windows host interface becomes available. The first check is a reversible change to a real channel-row background drawn by Phoenix. Renderer frame events and working input in the embedded settings UI follow that check.
 
 ## Running the launcher
 
@@ -72,5 +72,9 @@ The Win32 window tree is available outside the renderer. In-client CSS, GPUI ele
 On 2026-12-11 the x64 picker (`pick-channel.cmd`, or `BetterDiscord.exe --pick-control`) identified a channel row in the installed Windows Phoenix client. From the pointer outward, Windows UI Automation returned text (50020, 247 × 20 px), link (50005, 283 × 32 px), list item (50007, 359 × 34 px), list (50008, 359 × 829 px), navigation (50026, 359 × 1033 px), and region (50033, 1706 × 1066 px). These dimensions are from one window at one point.
 
 The picker now maps the list, list-item and hyperlink control types on that path to CSS roles using their numeric IDs. It prints the nearest row matching `[role=list] > [role=list-item]:has(> [role=link])`. A replay of the captured path checks the selector against the bd-rs CSS engine. Other lists of links can share this structure. The picker reads the path under the pointer and does not paint it.
+
+The next native x64 acceptance check is for **Phoenix itself** to draw Nocturne’s `#222842` on one hovered channel row. A neighboring unhovered row must keep its background. Moving the pointer away or disabling the theme while hovering must restore the original background. The CSS engine test `nocturne_channel_hover_restores_the_base_background` exercises these transitions with the shipped Nocturne CSS and a fixture using its desktop `ch-wrap` ID. The Windows UI Automation capture establishes the row’s role and bounds. Its GPUI ID and a Windows renderer interface for applying that computed color are still unverified.
+
+The Windows x64 cross-check of `desktop-core` found dependencies on the Apple ARM64 hook module and the ARM64 GPUI ABI. The CSS engine is available to the Windows launcher independently. Reusing the current desktop paint code requires a Windows integration with the GPUI ABI, access to the paint state for the target element, and a way to redraw after removing the rule.
 
 On 2026-12-11 the packaged x64 picker ran under Wine 11.23 against a local Win32 fixture with a child button. Picking the button and picking the surrounding window both returned `E_NOTIMPL`. This Wine version lacks the UI Automation raw view walker and point lookup used by the picker. Neither run produced a control inventory.
