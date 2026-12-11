@@ -57,7 +57,9 @@ To inspect the hello plugin after a smoke test, reuse the profile path printed b
 
 ## Verification
 
-The x64 frame test ran under Wine against a separate Win32 test window. The packaged launcher drew Nocturne's `#7b8cff` on all four edges, left the center visible, and passed a mouse click through the border. The outline followed moves and resizes, disappeared on minimize or focus loss, and returned on restore and focus. Stopping the launcher removed the outline while the test window stayed open. A live check of the frame on Windows Phoenix is pending.
+On 2026-12-11 the Nocturne frame passed its live Windows x64 check. In the user's screenshot of the installed Phoenix client, all four edges measured four pixels of `#7b8cff` at their midpoints, matching the stylesheet. The user confirmed that closing the Nocturne console removed the outline.
+
+Under Wine, a separate Win32 test window received a click through the colored edge. The outline followed moves and resizes, disappeared on minimize or focus loss, and returned on restore and focus. Stopping the launcher removed the outline while the test window stayed open. All seven x64 launcher tests passed, including the Nocturne stylesheet test.
 
 On 2026-12-11 the two-launch test passed on native Windows x64. Package preparation selected stable 2.0.101321. The launcher observed two separate sessions of the installed Phoenix. The hello plugin received window events, stopped on each exit, and persisted launch counts 1 and 2.
 

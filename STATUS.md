@@ -103,7 +103,8 @@ Verified on 2208 + 2233 (offline tests, plus runtime against the real UI, read-o
 
 ### Platforms
 - [ ] iOS / Android: pre-patched app (hooks resolved by name and baked in at patch time, then re-signed; user decision 2026-11-29) + `runtime-mobile`
-- [ ] Windows renderer integration and native ARM64 verification. On 2026-12-11 the Windows x64 launcher, WASM plugin lifecycle and storage passed a native two-launch test. The graphical inspector also connected to the installed Phoenix and displayed its live window and dimensions. See [the Windows port](docs/windows.md).
+- [x] Nocturne CSS window frame on Windows x64. The installed Phoenix window showed the four-pixel periwinkle border, and closing the launcher removed it.
+- [ ] Windows renderer integration for the chat and sidebar. Native ARM64 verification is deferred. On 2026-12-11 the Windows x64 launcher, WASM plugin lifecycle and storage passed a native two-launch test. The graphical inspector also connected to the installed Phoenix and displayed its live window and dimensions. See [the Windows port](docs/windows.md).
 - [ ] Linux, Android, web
 
 - [ ] Pre-patch macOS / windows / linux – Later until we figure out how discord updates
