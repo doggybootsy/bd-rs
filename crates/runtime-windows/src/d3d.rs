@@ -259,7 +259,7 @@ static TOKENS_SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 /// Phoenix reuses a few colours for everything: surface greys, its blurple (solid and
 /// translucent), mention gold, and one translucent grey laid over things for every hover
 /// and press. The theme names each.
-fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
+fn token_id(hsla: [f32; 4], w: f32, h: f32) -> Option<&'static str> {
 	let is = |h: f32, s: f32, l: f32| (hsla[0] - h).abs() < 0.004 && (hsla[1] - s).abs() < 0.004 && (hsla[2] - l).abs() < 0.004;
 	if hsla[3] <= 0.0 {
 		return None;
@@ -270,8 +270,12 @@ fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
 		Some(if hsla[3] >= 0.99 { "mention-bar" } else { "mention" })
 	} else if is(0.653, 0.856, 0.647) {
 		Some(if hsla[3] >= 0.99 { "accent" } else { "accent-soft" })
-	} else if is(0.000, 0.000, 1.000) && hsla[3] < 0.5 {
+	} else if hsla[2] > 0.93 && hsla[3] < 0.5 {
 		Some("overlay-light")
+	} else if (0.64..0.66).contains(&hsla[0]) && (0.03..0.09).contains(&hsla[1]) && (0.28..0.45).contains(&hsla[2]) && hsla[3] >= 0.99 && h <= 5.0 && w >= 40.0 {
+		Some("divider")
+	} else if (0.64..0.66).contains(&hsla[0]) && (0.03..0.09).contains(&hsla[1]) && (0.28..0.45).contains(&hsla[2]) && hsla[3] >= 0.99 && w <= 9.0 && h >= 40.0 {
+		Some("scrollbar")
 	} else if is(0.633, 0.068, 0.143) {
 		Some("bg-profile")
 	} else if is(0.639, 0.064, 0.184) {
@@ -296,7 +300,7 @@ fn token_id(hsla: [f32; 4]) -> Option<&'static str> {
 unsafe fn restyle_token(q: *mut u32) {
 	unsafe {
 		let hsla = [f32::from_bits(*q.add(12)), f32::from_bits(*q.add(13)), f32::from_bits(*q.add(14)), f32::from_bits(*q.add(15))];
-		let Some(id) = token_id(hsla) else {
+		let Some(id) = token_id(hsla, f32::from_bits(*q.add(4)), f32::from_bits(*q.add(5))) else {
 			log_unmapped(q, hsla);
 			return;
 		};

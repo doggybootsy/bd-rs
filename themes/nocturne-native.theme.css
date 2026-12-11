@@ -131,6 +131,15 @@
 		background-color: var(--nt-accent);
 	}
 
+	/* Hairlines (settings and menu separators) and scrollbar thumbs. */
+	#divider {
+		background-color: var(--nt-border);
+	}
+
+	#scrollbar {
+		background-color: var(--nt-bg-4);
+	}
+
 	#mention-bar {
 		background-color: var(--nt-accent);
 	}
