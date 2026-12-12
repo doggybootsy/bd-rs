@@ -10,7 +10,7 @@ use crate::d3d::log_line;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// Root quad size seen with the last upload; only a render target of this size is painted.
@@ -60,6 +60,8 @@ fn load(state: &mut State) {
 
 /// Called when a frame's root quad is uploaded.
 pub fn root_uploaded(w: f32, h: f32) {
+	TRACE_FRAMES.fetch_add(1, Ordering::Relaxed);
+	TRACE_DRAWS.store(0, Ordering::Relaxed);
 	let mut state = STATE.lock().unwrap();
 	load(&mut state);
 	if state.source.is_some() {
@@ -103,7 +105,8 @@ struct SubresourceData {
 }
 
 /// Runs in front of every draw call; cheap unless a root quad was just uploaded.
-pub unsafe fn before_draw(context: *mut c_void) {
+pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) {
+	trace_draw(context, args);
 	if PENDING.load(Ordering::Acquire) && unsafe { paint(context) } {
 		PENDING.store(false, Ordering::Release);
 	}
@@ -186,5 +189,47 @@ unsafe fn scaled_texture(context: *mut c_void, desc: &Texture2dDesc) -> Option<u
 		log_line(&format!("background: painting {w}x{h} (format {})", desc.format));
 		state.scaled.push(Scaled { device: device as usize, width: w, height: h, format: desc.format, texture: texture as usize });
 		Some(texture as usize)
+	}
+}
+
+static TRACE_FRAMES: AtomicU32 = AtomicU32::new(0);
+static TRACE_DRAWS: AtomicU32 = AtomicU32::new(0);
+
+/// Debug: with `BD_TRACE_DRAWS` set, lists every draw of the first frames after a root upload
+/// with its render target, to find which draw paints over the picture.
+unsafe fn trace_draw(context: *mut c_void, args: [u32; 4]) {
+	unsafe {
+		if std::env::var_os("BD_TRACE_DRAWS").is_none() {
+			return;
+		}
+		let frame = TRACE_FRAMES.load(Ordering::Relaxed);
+		if frame == 0 || frame > 40 || TRACE_DRAWS.fetch_add(1, Ordering::Relaxed) >= 120 {
+			return;
+		}
+		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
+		let mut view = std::ptr::null_mut();
+		get_targets(context, 1, &mut view, std::ptr::null_mut());
+		let mut size = (0, 0, 0, 0);
+		if !view.is_null() {
+			let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(view, 7));
+			let mut target = std::ptr::null_mut();
+			get_resource(view, &mut target);
+			if !target.is_null() {
+				let get_desc: unsafe extern "system" fn(*mut c_void, *mut Texture2dDesc) = std::mem::transmute(slot(target, 10));
+				let mut desc = Texture2dDesc::default();
+				get_desc(target, &mut desc);
+				size = (desc.width, desc.height, desc.format, target as usize);
+				release(target);
+			}
+			release(view);
+		}
+		log_line(&format!(
+			"draw f{frame} #{} args {args:?} target {}x{} fmt {} res {:#x}",
+			TRACE_DRAWS.load(Ordering::Relaxed),
+			size.0,
+			size.1,
+			size.2,
+			size.3
+		));
 	}
 }
