@@ -504,14 +504,10 @@ static DUMP_STATE: Mutex<(u32, u32, u32)> = Mutex::new((0, 0, 0));
 /// partial-redraw frames. Pixels with alpha below 255 are tinted magenta.
 unsafe fn dump_target(context: *mut c_void, target: *mut c_void, desc: &Texture2dDesc, scissor: Option<[i32; 4]>) {
 	unsafe {
-		let flag = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("BetterDiscord Phoenix").join("logs").join("dump.flag"));
-		if !flag.is_some_and(|f| f.exists()) {
-			return;
-		}
 		let frame = TRACE_FRAMES.load(Ordering::Relaxed);
 		let partial = scissor.is_some_and(|[l, _, r, _]| r - l < desc.width as i32 - 100);
 		let mut state = DUMP_STATE.lock().unwrap();
-		if !partial || frame < 60 || state.2 >= 220 || (state.0 != frame && state.1 >= 8) {
+		if !partial || frame < 400 || state.2 >= 220 || (state.0 != frame && state.1 >= 8) {
 			return;
 		}
 		if state.0 != frame {
