@@ -1,0 +1,20 @@
+/**
+ * @name Background experiment: everything clear
+ * @description Every panel and palette fill fully transparent, to see what still covers the picture.
+ */
+
+@media (platform: desktop) {
+	#root,
+	#sidebar-nav,
+	#members-list,
+	#chat-messages-section,
+	#bg-tertiary,
+	#bg-primary,
+	#bg-secondary,
+	#bg-menu,
+	#bg-floating,
+	#bg-profile,
+	#bg-profile-card {
+		background-color: rgba(0, 0, 0, 0);
+	}
+}
