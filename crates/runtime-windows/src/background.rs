@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+static MAIN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// Root quad size seen with the last upload; only a render target of this size is painted.
 static ROOT: Mutex<(u32, u32)> = Mutex::new((0, 0));
@@ -181,18 +182,29 @@ unsafe fn paint(context: *mut c_void) -> bool {
 			log_line(&format!("background: target {}x{} format {} does not fit root {root_w}x{root_h}", desc.width, desc.height, desc.format));
 		}
 		if fits && (FORMATS_BGRA.contains(&desc.format) || FORMATS_RGBA.contains(&desc.format)) {
-			if let Some(texture) = scaled_texture(context, &desc) {
-				let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));
-				// Phoenix repaints only damaged regions, so only the scissored part may be overwritten.
-				let (scissor, _) = clip_state(context);
-				match scissor {
-					Some([l, t, r, b]) if r > l && b > t && (r - l < desc.width as i32 || b - t < desc.height as i32) => {
-						let region = [l.max(0) as u32, t.max(0) as u32, 0u32, (r as u32).min(desc.width), (b as u32).min(desc.height), 1u32];
-						copy(context, target, 0, region[0], region[1], 0, texture as *mut c_void, 0, region.as_ptr() as *const c_void);
-					}
-					_ => copy(context, target, 0, 0, 0, 0, texture as *mut c_void, 0, std::ptr::null()),
+			// Phoenix draws many same-sized offscreen targets too. The window's own buffers are the
+			// ones seen with a full-window scissor; later partial redraws of them only get their scissor repainted.
+			let (scissor, _) = clip_state(context);
+			let full = scissor.is_some_and(|[l, t, r, b]| r - l >= root_w as i32 - 2 && b - t >= root_h as i32 - 2);
+			let known = MAIN.lock().unwrap().contains(&(target as usize));
+			if full && !known {
+				let mut main = MAIN.lock().unwrap();
+				if main.len() < 8 {
+					main.push(target as usize);
 				}
-				painted = true;
+			}
+			if full || known {
+				if let Some(texture) = scaled_texture(context, &desc) {
+					let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));
+					match scissor {
+						Some([l, t, r, b]) if !full && r > l && b > t => {
+							let region = [l.max(0) as u32, t.max(0) as u32, 0u32, (r as u32).min(desc.width), (b as u32).min(desc.height), 1u32];
+							copy(context, target, 0, region[0], region[1], 0, texture as *mut c_void, 0, region.as_ptr() as *const c_void);
+						}
+						_ => copy(context, target, 0, 0, 0, 0, texture as *mut c_void, 0, std::ptr::null()),
+					}
+					painted = true;
+				}
 			}
 		}
 		release(target);
