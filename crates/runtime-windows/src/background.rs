@@ -471,6 +471,7 @@ pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 		let map: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut [usize; 3]) -> i32 = std::mem::transmute(slot(context, 14));
 		let unmap: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) = std::mem::transmute(slot(context, 15));
 		let (scissor, _) = clip_state(context);
+		dump_target(context, target, &desc, scissor);
 		let mut last = PROBE_LAST.lock().unwrap();
 		for (i, (x, y, name)) in PROBES.iter().enumerate() {
 			let region = [*x, *y, 0u32, *x + 1, *y + 1, 1u32];
@@ -493,5 +494,87 @@ pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 			}
 		}
 		release(target);
+	}
+}
+
+static DUMP_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
+static DUMP_STATE: Mutex<(u32, u32, u32)> = Mutex::new((0, 0, 0));
+
+/// Debug (while logs\\dump.flag exists, under BD_TRACE_DRAWS): writes quarter-size BMPs of the window-sized target after every draw of a few
+/// partial-redraw frames. Pixels with alpha below 255 are tinted magenta.
+unsafe fn dump_target(context: *mut c_void, target: *mut c_void, desc: &Texture2dDesc, scissor: Option<[i32; 4]>) {
+	unsafe {
+		let flag = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("BetterDiscord Phoenix").join("logs").join("dump.flag"));
+		if !flag.is_some_and(|f| f.exists()) {
+			return;
+		}
+		let frame = TRACE_FRAMES.load(Ordering::Relaxed);
+		let partial = scissor.is_some_and(|[l, _, r, _]| r - l < desc.width as i32 - 100);
+		let mut state = DUMP_STATE.lock().unwrap();
+		if !partial || frame < 60 || state.2 >= 220 || (state.0 != frame && state.1 >= 8) {
+			return;
+		}
+		if state.0 != frame {
+			state.0 = frame;
+			state.1 += 1;
+		}
+		state.2 += 1;
+		let get_device: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 3));
+		let mut device = std::ptr::null_mut();
+		get_device(context, &mut device);
+		let mut staging = DUMP_STAGING.lock().unwrap();
+		if staging.0 != device as usize {
+			let spec = Texture2dDesc { width: desc.width, height: desc.height, mips: 1, array: 1, format: desc.format, sample_count: 1, usage: 3, cpu: 0x20000, ..Default::default() };
+			let create: unsafe extern "system" fn(*mut c_void, *const Texture2dDesc, *const SubresourceData, *mut *mut c_void) -> i32 = std::mem::transmute(slot(device, 5));
+			let mut texture = std::ptr::null_mut();
+			if create(device, &spec, std::ptr::null(), &mut texture) < 0 || texture.is_null() {
+				release(device);
+				return;
+			}
+			*staging = (device as usize, texture as usize);
+		}
+		release(device);
+		let texture = staging.1 as *mut c_void;
+		let copy_resource: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(slot(context, 47));
+		let map: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut [usize; 3]) -> i32 = std::mem::transmute(slot(context, 14));
+		let unmap: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) = std::mem::transmute(slot(context, 15));
+		copy_resource(context, texture, target);
+		let mut mapped = [0usize; 3];
+		if map(context, texture, 0, 1, 0, &mut mapped) < 0 || mapped[0] == 0 {
+			return;
+		}
+		let (w, h) = (desc.width as usize / 4, desc.height as usize / 4);
+		let mut bmp = Vec::with_capacity(54 + w * h * 3);
+		let size = (54 + w * h * 3) as u32;
+		bmp.extend_from_slice(b"BM");
+		bmp.extend_from_slice(&size.to_le_bytes());
+		bmp.extend_from_slice(&[0; 4]);
+		bmp.extend_from_slice(&54u32.to_le_bytes());
+		bmp.extend_from_slice(&40u32.to_le_bytes());
+		bmp.extend_from_slice(&(w as i32).to_le_bytes());
+		bmp.extend_from_slice(&(h as i32).to_le_bytes()); // bottom-up
+		bmp.extend_from_slice(&1u16.to_le_bytes());
+		bmp.extend_from_slice(&24u16.to_le_bytes());
+		bmp.extend_from_slice(&[0; 24]);
+		for row in (0..h).rev() {
+			let line = (mapped[0] + row * 4 * mapped[1]) as *const u8;
+			for col in 0..w {
+				let px = line.add(col * 16);
+				let (mut b, mut g, mut r, a) = (*px as u32, *px.add(1) as u32, *px.add(2) as u32, *px.add(3) as u32);
+				if a < 255 {
+					r = (r + 255) / 2;
+					g /= 2;
+					b = (b + 255) / 2;
+				}
+				bmp.extend_from_slice(&[b as u8, g as u8, r as u8]);
+			}
+		}
+		unmap(context, texture, 0);
+		if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+			let dir = PathBuf::from(dir).join("BetterDiscord Phoenix").join("logs").join("dump");
+			let _ = std::fs::create_dir_all(&dir);
+			let name = format!("f{frame:04}_n{:03}_{:x}_s{}.bmp", state.2, target as usize & 0xffff, scissor.map(|s| format!("{}-{}-{}-{}", s[0], s[1], s[2], s[3])).unwrap_or_default());
+			let _ = std::fs::write(dir.join(name), bmp);
+		}
 	}
 }
