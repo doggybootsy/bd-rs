@@ -562,7 +562,8 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			for i in 0..count {
 				let q = quads.add(i * 40);
 				let f = |k: usize| f32::from_bits(*q.add(k));
-				if f(4) * f(5) >= 40_000.0 && f(15) > 0.0 {
+				let covers = [(700.0, 300.0), (20.0, 500.0), (1300.0, 500.0), (200.0, 500.0)].iter().any(|&(px, py)| px >= f(2) && px < f(2) + f(4) && py >= f(3) && py < f(3) + f(5));
+				if covers && f(15) > 0.0 {
 					log_line(&format!(
 						"final f{frame} #{i} word10 {} x {} y {} w {} h {} mask {} {} {} {} hsla {:.3} {:.3} {:.3} {:.2}",
 						*q.add(10), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9), f(12), f(13), f(14), f(15)
