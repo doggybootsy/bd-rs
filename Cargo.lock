@@ -5261,6 +5261,7 @@ version = "0.1.0"
 dependencies = [
  "css",
  "iced-x86",
+ "image",
  "memchr",
  "windows-sys 0.61.2",
 ]

@@ -1,0 +1,186 @@
+//! Window background image (prototype).
+//!
+//! No shaders: when the root quad of a frame is uploaded, the next draw call first copies a
+//! pre-scaled picture into the render target with `CopySubresourceRegion`. A theme then makes
+//! the panels translucent (`background-color` with alpha) and the picture shows through.
+//!
+//! The picture is `background.png`, `.jpg` or `.jpeg` in `%APPDATA%\BetterDiscord Phoenix`,
+//! or the file named by `BD_BACKGROUND`.
+use crate::d3d::log_line;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static PENDING: AtomicBool = AtomicBool::new(false);
+/// Root quad size seen with the last upload; only a render target of this size is painted.
+static ROOT: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+struct Scaled {
+	device: usize,
+	width: u32,
+	height: u32,
+	format: u32,
+	texture: usize,
+}
+
+struct State {
+	source: Option<image::RgbaImage>,
+	loaded: bool,
+	scaled: Vec<Scaled>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { source: None, loaded: false, scaled: Vec::new() });
+
+const FORMATS_BGRA: [u32; 3] = [87, 90, 91];
+const FORMATS_RGBA: [u32; 3] = [27, 28, 29];
+
+fn picture_path() -> Option<PathBuf> {
+	if let Some(path) = std::env::var_os("BD_BACKGROUND") {
+		return Some(PathBuf::from(path));
+	}
+	let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("BetterDiscord Phoenix");
+	["background.png", "background.jpg", "background.jpeg"].iter().map(|n| dir.join(n)).find(|p| p.exists())
+}
+
+fn load(state: &mut State) {
+	if state.loaded {
+		return;
+	}
+	state.loaded = true;
+	let Some(path) = picture_path() else { return };
+	match image::open(&path) {
+		Ok(img) => {
+			log_line(&format!("background: loaded {} ({}x{})", path.display(), img.width(), img.height()));
+			state.source = Some(img.to_rgba8());
+		}
+		Err(error) => log_line(&format!("background: cannot read {}: {error}", path.display())),
+	}
+}
+
+/// Called when a frame's root quad is uploaded.
+pub fn root_uploaded(w: f32, h: f32) {
+	let mut state = STATE.lock().unwrap();
+	load(&mut state);
+	if state.source.is_some() {
+		*ROOT.lock().unwrap() = (w as u32, h as u32);
+		PENDING.store(true, Ordering::Release);
+	}
+}
+
+unsafe fn slot(object: *mut c_void, index: usize) -> usize {
+	unsafe { *(*(object as *const *const usize)).add(index) }
+}
+
+unsafe fn release(object: *mut c_void) {
+	unsafe {
+		let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(slot(object, 2));
+		f(object);
+	}
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Texture2dDesc {
+	width: u32,
+	height: u32,
+	mips: u32,
+	array: u32,
+	format: u32,
+	sample_count: u32,
+	sample_quality: u32,
+	usage: u32,
+	bind: u32,
+	cpu: u32,
+	misc: u32,
+}
+
+#[repr(C)]
+struct SubresourceData {
+	data: *const c_void,
+	pitch: u32,
+	slice: u32,
+}
+
+/// Runs in front of every draw call; cheap unless a root quad was just uploaded.
+pub unsafe fn before_draw(context: *mut c_void) {
+	if PENDING.load(Ordering::Acquire) && unsafe { paint(context) } {
+		PENDING.store(false, Ordering::Release);
+	}
+}
+
+unsafe fn paint(context: *mut c_void) -> bool {
+	unsafe {
+		let mut painted = false;
+		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
+		let mut view = std::ptr::null_mut();
+		get_targets(context, 1, &mut view, std::ptr::null_mut());
+		if view.is_null() {
+			return false;
+		}
+		let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(view, 7));
+		let mut target = std::ptr::null_mut();
+		get_resource(view, &mut target);
+		release(view);
+		if target.is_null() {
+			return false;
+		}
+		let get_desc: unsafe extern "system" fn(*mut c_void, *mut Texture2dDesc) = std::mem::transmute(slot(target, 10));
+		let mut desc = Texture2dDesc::default();
+		get_desc(target, &mut desc);
+		let (root_w, root_h) = *ROOT.lock().unwrap();
+		let fits = desc.width >= 800 && desc.height >= 500 && desc.width.abs_diff(root_w) <= 32 && desc.height.abs_diff(root_h) <= 48;
+		if fits && (FORMATS_BGRA.contains(&desc.format) || FORMATS_RGBA.contains(&desc.format)) {
+			if let Some(texture) = scaled_texture(context, &desc) {
+				let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));
+				copy(context, target, 0, 0, 0, 0, texture as *mut c_void, 0, std::ptr::null());
+				painted = true;
+			}
+		}
+		release(target);
+		painted
+	}
+}
+
+/// The picture scaled to cover `desc`, as a GPU texture of the same format, built once per size.
+unsafe fn scaled_texture(context: *mut c_void, desc: &Texture2dDesc) -> Option<usize> {
+	unsafe {
+		let get_device: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 3));
+		let mut device = std::ptr::null_mut();
+		get_device(context, &mut device);
+		if device.is_null() {
+			return None;
+		}
+		release(device);
+		let mut state = STATE.lock().unwrap();
+		if let Some(hit) = state.scaled.iter().find(|s| s.device == device as usize && s.width == desc.width && s.height == desc.height && s.format == desc.format) {
+			return Some(hit.texture);
+		}
+		let source = state.source.as_ref()?;
+		let (w, h) = (desc.width, desc.height);
+		let scale = (w as f32 / source.width() as f32).max(h as f32 / source.height() as f32);
+		let (sw, sh) = (((source.width() as f32 * scale).ceil() as u32).max(w), ((source.height() as f32 * scale).ceil() as u32).max(h));
+		let resized = image::imageops::resize(source, sw, sh, image::imageops::FilterType::Triangle);
+		let (ox, oy) = ((sw - w) / 2, (sh - h) / 2);
+		let bgra = FORMATS_BGRA.contains(&desc.format);
+		let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+		for y in 0..h {
+			for x in 0..w {
+				let p = resized.get_pixel(ox + x, oy + y).0;
+				pixels.extend_from_slice(&if bgra { [p[2], p[1], p[0], 255] } else { [p[0], p[1], p[2], 255] });
+			}
+		}
+		let spec = Texture2dDesc { width: w, height: h, mips: 1, array: 1, format: desc.format, sample_count: 1, usage: 0, ..Default::default() };
+		let init = SubresourceData { data: pixels.as_ptr().cast(), pitch: w * 4, slice: 0 };
+		let create: unsafe extern "system" fn(*mut c_void, *const Texture2dDesc, *const SubresourceData, *mut *mut c_void) -> i32 = std::mem::transmute(slot(device, 5));
+		let mut texture = std::ptr::null_mut();
+		let hr = create(device, &spec, &init, &mut texture);
+		if hr < 0 || texture.is_null() {
+			log_line(&format!("background: CreateTexture2D {w}x{h} format {} failed {hr:#x}", desc.format));
+			return None;
+		}
+		log_line(&format!("background: painting {w}x{h} (format {})", desc.format));
+		state.scaled.push(Scaled { device: device as usize, width: w, height: h, format: desc.format, texture: texture as usize });
+		Some(texture as usize)
+	}
+}

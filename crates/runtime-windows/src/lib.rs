@@ -14,6 +14,8 @@ pub const ANCHORS: &[&str] = &[
 ];
 
 #[cfg(windows)]
+mod background;
+#[cfg(windows)]
 mod d3d;
 #[cfg(windows)]
 mod hook;

@@ -136,3 +136,30 @@ Glyph sprites (text and icons) are recoloured by lightness: near-white ones are 
 ### Converting a web theme
 
 `cargo run -p css --features fetch --bin theme-convert -- Theme.theme.css --fetch` writes `Theme.native.theme.css`, a native theme built from the web theme's palette. It cascades the theme against a `.theme-dark` root, reads Discord's colour variables (`--background-primary`/`secondary`/`tertiary`/`floating`, `--brand-experiment`, `--background-modifier-hover`/`selected`, ...) and a few theme-specific ones (ClearVision's `--main-color`, Discord+'s `--dplus-*`), and emits rules for the matching palette ids. `--fetch` downloads remote `@import`s first. `--radius 12` also rounds the sidebar, members list and chat panels. Translucent colours are flattened, and anything the theme doesn't define is left native. The report on stderr lists what was used. Put the result in `%APPDATA%\BetterDiscord Phoenix\themes`.
+
+### Members-list border (open finding)
+
+On ClearVision-rounded the sidebar border is exactly `#1e63b3`, but the members list shows it at only
+about 12-16% strength: the edge pixels are `(28,38,54)` over a `(26,26,30)` fill. What the logs showed
+(`d3d-sniff.log` with `tall before/after` and `point #N` lines):
+
+- The members panel is an opaque quad (`x 1124 w 360`, same fill as the chat, `bg-primary`) that Phoenix
+  draws many times per frame. Some copies are clipped to thin strips by their content mask. All of them
+  get the theme's border (alpha 1, width 1) and radius.
+- A 12%-alpha light quad (`0.667 0.040 0.608 0.12`) is drawn over the same column, and another over the
+  whole chat area (`x 432 y 32 w 1052 h 860`). They are classed as translucent tokens and recoloured.
+- The visible edge in screenshots is at canvas x + 8 and y - 1 (window frame offset).
+- The user bar does not overlap the members column; it sits over the bottom of the sidebar.
+
+Not yet explained. `BD_DEBUG_MEMBERS=1` paints each members quad's border red, green or yellow by its x
+and widens it to 3px, to show which quad ends up on top (probe `shots15`).
+
+### Background image (prototype)
+
+The hook now also detours `DrawInstanced`. When a frame's root quad is uploaded, the next draw first
+copies a pre-scaled picture into the render target with `CopySubresourceRegion` (no shaders). Panels
+that have an alpha below 1 show it through. The picture is `background.png`/`.jpg` in
+`%APPDATA%\BetterDiscord Phoenix`, or the file in `BD_BACKGROUND`. `themes/background-demo.native.theme.css`
+makes the root transparent and the panels about 50% opaque. Repeated copies of a translucent panel quad
+are zeroed after the first, so they don't stack up to opaque. Limits: the render target must be a
+BGRA/RGBA 8-bit format, it only covers the main window, and there is no blur or per-panel image.

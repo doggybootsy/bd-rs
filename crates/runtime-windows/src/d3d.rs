@@ -43,6 +43,7 @@ unsafe extern "system" {
 const MAP: usize = 14;
 const UNMAP: usize = 15;
 const UPDATE_SUBRESOURCE: usize = 48;
+const DRAW_INSTANCED: usize = 21;
 static UNMAP_CALLS: AtomicUsize = AtomicUsize::new(0);
 static UNMAP_DATA: AtomicUsize = AtomicUsize::new(0);
 static UPDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -77,6 +78,7 @@ struct BufferDesc {
 type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut D3D11_MAPPED_SUBRESOURCE) -> i32;
 type UpdateFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void, *const c_void, u32, u32);
 type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32);
 
 unsafe fn slot(object: *mut c_void, index: usize) -> usize {
 	unsafe { *(*(object as *const *const usize)).add(index) }
@@ -472,6 +474,8 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 	unsafe {
 		let frame = FRAME.fetch_add(1, Ordering::Relaxed);
 		let pointer = crate::cursor::logical();
+		// Phoenix repeats a panel's quad many times; stacked translucent copies would turn opaque
+		let mut painted: Vec<(&str, u32, u32)> = Vec::new();
 		for i in 0..count {
 			let q = quads.add(i * 40);
 			survey(q, frame);
@@ -486,6 +490,17 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			if *q.add(10) == 0 && f(15) >= 0.99 {
 				if let Some(id) = surface_id(x, y, w, h, f(32)) {
 					restyle_surface(q, id, [x, y, w, h]);
+					if id == "root" {
+						crate::background::root_uploaded(w, h);
+					}
+					if f(15) < 0.99 {
+						let key = (id, *q.add(2), *q.add(3));
+						if painted.contains(&key) {
+							*q.add(15) = 0f32.to_bits();
+						} else {
+							painted.push(key);
+						}
+					}
 					log_tall(q, "after");
 					continue;
 				}
@@ -677,8 +692,8 @@ fn is_code(address: usize) -> bool {
 }
 
 /// Logs every table that starts like a context vtable, whether or not Map matches.
-fn find_tables(reference: &Reference, verbose: bool) -> Vec<[usize; 3]> {
-	let mut tables: Vec<[usize; 3]> = Vec::new();
+fn find_tables(reference: &Reference, verbose: bool) -> Vec<[usize; 4]> {
+	let mut tables: Vec<[usize; 4]> = Vec::new();
 	let mut pattern = [0u8; 24];
 	for i in 0..3 {
 		pattern[i * 8..i * 8 + 8].copy_from_slice(&reference[i].to_le_bytes());
@@ -709,8 +724,8 @@ fn find_tables(reference: &Reference, verbose: bool) -> Vec<[usize; 3]> {
 					}
 					let slots: Vec<usize> = (0..50).map(|i| usize::from_le_bytes(buffer[hit + i * 8..hit + i * 8 + 8].try_into().unwrap())).collect();
 					let same = (0..50).filter(|&i| i < 16 && slots[i] == reference[i]).count();
-					if (4..7).all(|i| slots[i] == reference[i]) && [MAP, UNMAP, UPDATE_SUBRESOURCE].iter().all(|&i| is_code(slots[i])) {
-						tables.push([slots[MAP], slots[UNMAP], slots[UPDATE_SUBRESOURCE]]);
+					if (4..7).all(|i| slots[i] == reference[i]) && [MAP, UNMAP, UPDATE_SUBRESOURCE, DRAW_INSTANCED].iter().all(|&i| is_code(slots[i])) {
+						tables.push([slots[MAP], slots[UNMAP], slots[UPDATE_SUBRESOURCE], slots[DRAW_INSTANCED]]);
 					}
 					if !verbose || logged >= 40 {
 						continue;
@@ -736,9 +751,9 @@ fn find_tables(reference: &Reference, verbose: bool) -> Vec<[usize; 3]> {
 }
 
 const SLOTS: usize = 64;
-static ORIGINALS: [[AtomicUsize; SLOTS]; 3] = [const { [const { AtomicUsize::new(0) }; SLOTS] }; 3];
+static ORIGINALS: [[AtomicUsize; SLOTS]; 4] = [const { [const { AtomicUsize::new(0) }; SLOTS] }; 4];
 static HOOKED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-static NEXT: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+static NEXT: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 
 macro_rules! entry_points {
 	($($i:literal),*) => {
@@ -754,6 +769,16 @@ macro_rules! entry_points {
 			}
 			f as UnmapFn
 		}),*];
+		const DRAW_HOOKS: [DrawFn; SLOTS] = [$({
+			unsafe extern "system" fn f(this: *mut c_void, a: u32, b: u32, c: u32, d: u32) {
+				unsafe {
+					crate::background::before_draw(this);
+					let real: DrawFn = std::mem::transmute(ORIGINALS[3][$i].load(Ordering::Acquire));
+					real(this, a, b, c, d)
+				}
+			}
+			f as DrawFn
+		}),*];
 		const UPDATE_HOOKS: [UpdateFn; SLOTS] = [$({
 			unsafe extern "system" fn f(this: *mut c_void, resource: *mut c_void, sub: u32, dst_box: *const c_void, src: *const c_void, row: u32, depth: u32) {
 				unsafe { update_with(std::mem::transmute(ORIGINALS[2][$i].load(Ordering::Acquire)), this, resource, sub, dst_box, src, row, depth) }
@@ -764,13 +789,13 @@ macro_rules! entry_points {
 }
 entry_points!(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63);
 
-const ROLES: [&str; 3] = ["Map", "Unmap", "UpdateSubresource"];
+const ROLES: [&str; 4] = ["Map", "Unmap", "UpdateSubresource", "DrawInstanced"];
 
 /// Detours one function behind a context slot. `role` is 0 Map, 1 Unmap, 2 UpdateSubresource.
 fn hook_role(role: usize, raw: usize) -> bool {
 	let target = unsafe { crate::hook::resolve_thunks(raw) };
 	// An already detoured slot starts with our own jump; following it would hook the hook.
-	let ours = MAP_HOOKS.iter().map(|f| *f as usize).chain(UNMAP_HOOKS.iter().map(|f| *f as usize)).chain(UPDATE_HOOKS.iter().map(|f| *f as usize));
+	let ours = MAP_HOOKS.iter().map(|f| *f as usize).chain(UNMAP_HOOKS.iter().map(|f| *f as usize)).chain(UPDATE_HOOKS.iter().map(|f| *f as usize)).chain(DRAW_HOOKS.iter().map(|f| *f as usize));
 	if ours.into_iter().any(|f| f == target) {
 		return false;
 	}
@@ -784,7 +809,7 @@ fn hook_role(role: usize, raw: usize) -> bool {
 		log_line("detour: out of hook slots");
 		return false;
 	}
-	let hook = [MAP_HOOKS[index] as usize, UNMAP_HOOKS[index] as usize, UPDATE_HOOKS[index] as usize][role];
+	let hook = [MAP_HOOKS[index] as usize, UNMAP_HOOKS[index] as usize, UPDATE_HOOKS[index] as usize, DRAW_HOOKS[index] as usize][role];
 	match unsafe { crate::hook::detour(target, hook, &ORIGINALS[role][index]) } {
 		Ok(()) => {
 			log_line(&format!("detour {} {target:#x} (slot held {raw:#x})", ROLES[role]));
@@ -800,8 +825,8 @@ fn hook_role(role: usize, raw: usize) -> bool {
 /// Hooks every context implementation reachable from the vtables found in memory.
 fn hook_targets(reference: &Reference, verbose: bool) -> usize {
 	let mut added = 0;
-	for [map, unmap, update] in find_tables(reference, verbose) {
-		for (role, address) in [map, unmap, update].into_iter().enumerate() {
+	for [map, unmap, update, draw] in find_tables(reference, verbose) {
+		for (role, address) in [map, unmap, update, draw].into_iter().enumerate() {
 			if hook_role(role, address) {
 				added += 1;
 			}
