@@ -335,3 +335,80 @@ unsafe fn survey_targets(context: *mut c_void, args: [u32; 4]) {
 		}
 	}
 }
+
+const PROBES: [(u32, u32, &str); 4] = [(700, 300, "chat"), (20, 500, "rail"), (1300, 500, "members"), (200, 500, "sidebar")];
+static PROBE_LAST: Mutex<[u32; 4]> = Mutex::new([0; 4]);
+static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
+
+/// Debug: after each draw into a window-sized target, reads four pixels back and logs the ones the
+/// draw changed, which names the draw that paints each region.
+pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
+	unsafe {
+		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 14 {
+			return;
+		}
+		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
+		let mut view = std::ptr::null_mut();
+		get_targets(context, 1, &mut view, std::ptr::null_mut());
+		if view.is_null() {
+			return;
+		}
+		let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(view, 7));
+		let mut target = std::ptr::null_mut();
+		get_resource(view, &mut target);
+		release(view);
+		if target.is_null() {
+			return;
+		}
+		let get_desc: unsafe extern "system" fn(*mut c_void, *mut Texture2dDesc) = std::mem::transmute(slot(target, 10));
+		let mut desc = Texture2dDesc::default();
+		get_desc(target, &mut desc);
+		let (root_w, root_h) = *ROOT.lock().unwrap();
+		if desc.width < 800 || desc.width.abs_diff(root_w) > 64 || desc.height.abs_diff(root_h) > 64 || !FORMATS_BGRA.contains(&desc.format) {
+			release(target);
+			return;
+		}
+		let get_device: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 3));
+		let mut device = std::ptr::null_mut();
+		get_device(context, &mut device);
+		let mut staging = PROBE_STAGING.lock().unwrap();
+		if staging.0 != device as usize {
+			let spec = Texture2dDesc { width: 4, height: 4, mips: 1, array: 1, format: desc.format, sample_count: 1, usage: 3, cpu: 0x20000, ..Default::default() };
+			let create: unsafe extern "system" fn(*mut c_void, *const Texture2dDesc, *const SubresourceData, *mut *mut c_void) -> i32 = std::mem::transmute(slot(device, 5));
+			let mut texture = std::ptr::null_mut();
+			if create(device, &spec, std::ptr::null(), &mut texture) < 0 || texture.is_null() {
+				release(device);
+				release(target);
+				return;
+			}
+			*staging = (device as usize, texture as usize);
+		}
+		release(device);
+		let texture = staging.1 as *mut c_void;
+		let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));
+		let map: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut [usize; 3]) -> i32 = std::mem::transmute(slot(context, 14));
+		let unmap: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) = std::mem::transmute(slot(context, 15));
+		let (scissor, _) = clip_state(context);
+		let mut last = PROBE_LAST.lock().unwrap();
+		for (i, (x, y, name)) in PROBES.iter().enumerate() {
+			let region = [*x, *y, 0u32, *x + 1, *y + 1, 1u32];
+			copy(context, texture, 0, 0, 0, 0, target, 0, region.as_ptr() as *const c_void);
+			let mut mapped = [0usize; 3];
+			if map(context, texture, 0, 1, 0, &mut mapped) >= 0 && mapped[0] != 0 {
+				let value = *(mapped[0] as *const u32);
+				unmap(context, texture, 0);
+				if value != last[i] {
+					last[i] = value;
+					log_line(&format!(
+						"probe f{} draw #{} {name} ({x},{y}) bgra {:#010x} args {args:?} scissor {scissor:?} res {:#x}",
+						TRACE_FRAMES.load(Ordering::Relaxed),
+						TRACE_DRAWS.load(Ordering::Relaxed),
+						value,
+						target as usize
+					));
+				}
+			}
+		}
+		release(target);
+	}
+}

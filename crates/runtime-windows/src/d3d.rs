@@ -804,7 +804,8 @@ macro_rules! entry_points {
 					let issue = crate::background::before_draw(this, [a, b, c, d]);
 					let real: DrawFn = std::mem::transmute(ORIGINALS[3][$i].load(Ordering::Acquire));
 					if issue {
-						real(this, a, b, c, d)
+						real(this, a, b, c, d);
+						crate::background::after_draw(this, [a, b, c, d]);
 					}
 				}
 			}
