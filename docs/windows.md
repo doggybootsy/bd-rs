@@ -151,8 +151,12 @@ about 12-16% strength: the edge pixels are `(28,38,54)` over a `(26,26,30)` fill
 - The visible edge in screenshots is at canvas x + 8 and y - 1 (window frame offset).
 - The user bar does not overlap the members column; it sits over the bottom of the sidebar.
 
-Not yet explained. `BD_DEBUG_MEMBERS=1` paints each members quad's border red, green or yellow by its x
-and widens it to 3px, to show which quad ends up on top (probe `shots15`).
+Probe `shots15` (`BD_DEBUG_MEMBERS=1` paints each members quad's border red, green or yellow by its x at
+3px): none of those colours appear anywhere. The only line at the column's edge is the same 1px
+`(28,38,54)` at x=1220 and y=81. So the border we write on the members quads is never visible, and that
+faint line is probably Phoenix's own divider, not ours. Next ideas: find which later quad covers the
+members quads (log the draw order with indices of the buffer they come from), or check whether those
+quads come through a path other than `Unmap` (e.g. `UpdateSubresource`) so our rewrite is replaced.
 
 ### Background image (prototype)
 
