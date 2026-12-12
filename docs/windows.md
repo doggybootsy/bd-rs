@@ -123,6 +123,10 @@ To find out what a quad is, create `%LOCALAPPDATA%\BetterDiscord Phoenix\logs\qu
 
 Web themes such as ClearVision and Discord+ target Discord's DOM, which Phoenix does not have, so their selectors match nothing. `themes/native-bridge.css` is always loaded before the user's themes and reads their well-known settings instead: `--main-color` and `--hover-color` (ClearVision) and the `--dplus-*` accent and background hues (Discord+, scoped to `.theme-dark`, which the runtime's root node carries). A bridge rule only applies when the theme defines the variable it reads. Remote `@import`s are not followed and background images are not supported.
 
+### Text and icon colours
+
+Glyph sprites (text and icons) are recoloured by lightness: near-white ones are `#text`, grey ones `#text-muted`. Set them with `color` (`#text { color: #e6e9f5; }`). Coloured glyphs (links, statuses, accent text) stay native, and alpha is kept. The converter fills both from `--text-normal` / `--header-primary` and `--text-muted` / `--header-secondary`.
+
 ### Converting a web theme
 
 `cargo run -p css --features fetch --bin theme-convert -- Theme.theme.css --fetch` writes `Theme.native.theme.css`, a native theme built from the web theme's palette. It cascades the theme against a `.theme-dark` root, reads Discord's colour variables (`--background-primary`/`secondary`/`tertiary`/`floating`, `--brand-experiment`, `--background-modifier-hover`/`selected`, ...) and a few theme-specific ones (ClearVision's `--main-color`, Discord+'s `--dplus-*`), and emits rules for the matching palette ids. `--fetch` downloads remote `@import`s first. Translucent colours are flattened, and anything the theme doesn't define is left native. The report on stderr lists what was used. Put the result in `%APPDATA%\BetterDiscord Phoenix\themes`.

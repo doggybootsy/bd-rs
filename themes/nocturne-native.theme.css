@@ -143,4 +143,13 @@
 	#mention-bar {
 		background-color: var(--nt-accent);
 	}
+
+	/* Text and icon sprites: near-white glyphs, and the grey ones. Links and statuses stay native. */
+	#text {
+		color: #e6e9f5;
+	}
+
+	#text-muted {
+		color: #8f97b8;
+	}
 }

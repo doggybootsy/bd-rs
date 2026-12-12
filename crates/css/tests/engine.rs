@@ -831,11 +831,12 @@ fn has_child_id_hides_only_its_own_box() {
 
 #[test]
 fn convert_turns_a_web_palette_into_a_native_theme() {
-	let web = ".theme-dark { --background-primary: #101820; --background-secondary: rgba(0, 0, 0, 0.5); --brand-experiment: hsl(200, 80%, 50%); --background-modifier-hover: rgba(255, 255, 255, 0.1); }
+	let web = ".theme-dark { --background-primary: #101820; --background-secondary: rgba(0, 0, 0, 0.5); --brand-experiment: hsl(200, 80%, 50%); --background-modifier-hover: rgba(255, 255, 255, 0.1); --text-normal: #ffcc00; }
 	.chatContent_a { background: red; }";
 	let c = bd_css::convert::convert(web, "Fixture");
 	assert!(c.css.contains("#chat-messages-section"), "{}", c.css);
 	assert!(c.css.contains("#101820"));
+	assert!(c.css.contains("#text {") && c.css.contains("color: #ffcc00"), "{}", c.css);
 	assert!(c.report.iter().any(|l| l.contains("--background-secondary is translucent")), "{:?}", c.report);
 	assert!(c.report.iter().any(|l| l.contains("no window colour")));
 

@@ -133,6 +133,9 @@ unsafe fn unmap_with(real: UnmapFn, this: *mut c_void, resource: *mut c_void, su
 			if desc.misc_flags & MISC_STRUCTURED != 0 && desc.stride == 160 && desc.byte_width % 160 == 0 {
 				recolor_rows(data as *mut u32, desc.byte_width as usize / 160);
 			}
+			if desc.misc_flags & MISC_STRUCTURED != 0 && desc.stride == 112 && desc.byte_width % 112 == 0 {
+				recolor_glyphs(data as *mut u32, desc.byte_width as usize / 112);
+			}
 			if desc.misc_flags & MISC_STRUCTURED != 0 && desc.stride != 0 {
 				sniff(&desc, data as *const u8);
 			} else if desc.bind_flags & 0x4 != 0 {
@@ -437,6 +440,43 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 				for k in 32..36 {
 					*q.add(k) = radius.to_bits();
 				}
+			}
+		}
+	}
+}
+
+static TEXT_SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Text and icon sprites (112-byte elements, type 1, colour in words 18-21). Near-white glyphs are
+/// `#text`, grey ones `#text-muted`; coloured ones (links, statuses) stay native. Alpha is kept.
+unsafe fn recolor_glyphs(sprites: *mut u32, count: usize) {
+	unsafe {
+		for i in 0..count {
+			let q = sprites.add(i * 28);
+			if *q != 1 {
+				continue;
+			}
+			let [h, s, l, a] = [f32::from_bits(*q.add(18)), f32::from_bits(*q.add(19)), f32::from_bits(*q.add(20)), f32::from_bits(*q.add(21))];
+			if a <= 0.0 || !(0.0..=1.0).contains(&l) {
+				continue;
+			}
+			let id = if l >= 0.85 && s < 0.2 {
+				"text"
+			} else if s < 0.15 && (0.45..0.85).contains(&l) {
+				"text-muted"
+			} else {
+				continue;
+			};
+			let Some(style) = crate::style::node_style(id, 0) else { continue };
+			{
+				let mut seen = TEXT_SEEN.lock().unwrap();
+				if !seen.contains(&id) {
+					seen.push(id);
+					log_line(&format!("glyph #{id} was hsla {:?} -> {:?}", [h, s, l, a], style.hsla));
+				}
+			}
+			for (k, v) in style.hsla[..3].iter().enumerate() {
+				*q.add(18 + k) = v.to_bits();
 			}
 		}
 	}

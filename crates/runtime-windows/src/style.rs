@@ -184,7 +184,9 @@ fn compute(engine: &StyleEngine, id: &str, state: u32) -> Option<RowStyle> {
 	let node = tree.add(Some(root), data);
 	let parent = engine.compute(tree.node(root), None);
 	let style = engine.compute(tree.node(node), Some(&parent));
-	let Some(Value::Color(Color::Rgba(color))) = style.get(P::BackgroundColor) else { return None };
+	// text ids (`#text`, `#text-muted`) are coloured with `color`, everything else with `background-color`
+	let prop = if id.starts_with("text") { P::Color } else { P::BackgroundColor };
+	let Some(Value::Color(Color::Rgba(color))) = style.get(prop) else { return None };
 	let ctx = engine.length_ctx(&style);
 	let radius = match style.get(P::BorderTopLeftRadius) {
 		Some(Value::Length(l)) => Some(l.resolve(&ctx).px),

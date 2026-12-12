@@ -37,6 +37,8 @@ const ACCENT: &[&str] = &[
 ];
 const HOVER: &[&str] = &["--background-modifier-hover", "--hover-color"];
 const SELECTED: &[&str] = &["--background-modifier-selected", "--background-modifier-active"];
+const TEXT: &[&str] = &["--text-normal", "--header-primary", "--interactive-active"];
+const MUTED: &[&str] = &["--text-muted", "--header-secondary", "--interactive-normal"];
 const BORDER: &[&str] = &["--background-modifier-accent", "--border-color"];
 
 pub fn convert(source: &str, name: &str) -> Converted {
@@ -69,6 +71,8 @@ pub fn convert(source: &str, name: &str) -> Converted {
 	let hover = find(HOVER, &mut r);
 	let selected = find(SELECTED, &mut r);
 	let border = find(BORDER, &mut r);
+	let text = find(TEXT, &mut r);
+	let muted = find(MUTED, &mut r);
 	out.report.extend(r);
 
 	// Translucent backgrounds are flattened onto black; translucent hover/selection onto the chat colour.
@@ -136,6 +140,15 @@ pub fn convert(source: &str, name: &str) -> Converted {
 		black,
 		"accent",
 	);
+	for (picked, id, role) in [(&text, "#text", "text"), (&muted, "#text-muted", "muted text and icons")] {
+		let Some((from, c)) = picked else { continue };
+		if c.a < 1.0 {
+			used.push(format!("{role}: {from} is translucent, flattened onto the chat colour"));
+		} else {
+			used.push(format!("{role}: {from}"));
+		}
+		let _ = writeln!(css, "\t{id} {{\n\t\tcolor: {};\n\t}}\n", hex(flat(*c, chat)));
+	}
 	css.push_str("}\n");
 
 	if used.is_empty() {
