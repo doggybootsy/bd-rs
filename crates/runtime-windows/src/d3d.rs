@@ -890,6 +890,7 @@ pub fn install() -> Result<(), String> {
 			// Repaint what was drawn before the hooks (a few times, as devices appear late) and after theme edits.
 			if changed || tick <= 5 {
 				crate::cursor::force_redraw();
+				crate::cursor::force_full_redraw();
 			}
 			log_line(&format!(
 				"calls: map {} unmap {} unmap-with-data {} update {}",

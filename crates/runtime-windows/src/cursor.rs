@@ -7,7 +7,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
 	EnumWindows, GW_OWNER, GetClientRect, GetCursorPos, GetWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible, IsZoomed,
-	SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SIZE,
+	GetWindowRect, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageTimeoutW, SetWindowPos, WM_SIZE,
 };
 
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -69,5 +69,23 @@ pub fn force_redraw() {
 		let mut result = 0;
 		SendMessageTimeoutW(hwnd, WM_SIZE, kind, size as isize, SMTO_ABORTIFHUNG, 500, &mut result);
 		InvalidateRect(hwnd, std::ptr::null(), 0);
+	}
+}
+
+/// Makes Phoenix repaint everything: it only redraws damaged regions, so pixels drawn before the
+/// hooks went in (or before a theme change) survive wherever nothing is damaged. A real resize
+/// (two pixels wider, then back) recreates its buffers and paints the whole window.
+pub fn force_full_redraw() {
+	let hwnd = MAIN.load(Ordering::Relaxed) as HWND;
+	unsafe {
+		if hwnd.is_null() || IsWindow(hwnd) == 0 || IsZoomed(hwnd) != 0 {
+			return;
+		}
+		let mut rect: RECT = std::mem::zeroed();
+		GetWindowRect(hwnd, &mut rect);
+		let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+		let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+		SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w + 2, h, flags);
+		SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w, h, flags);
 	}
 }
