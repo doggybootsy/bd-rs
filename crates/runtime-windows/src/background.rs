@@ -140,6 +140,21 @@ fn read_skip() {
 	});
 }
 
+/// The first scissor rect and viewport bound to the context, as (left, top, right, bottom) and (x, y, w, h).
+unsafe fn clip_state(context: *mut c_void) -> (Option<[i32; 4]>, [f32; 4]) {
+	unsafe {
+		let get_scissors: unsafe extern "system" fn(*mut c_void, *mut u32, *mut [i32; 4]) = std::mem::transmute(slot(context, 96));
+		let mut count = 4u32;
+		let mut rects = [[0i32; 4]; 4];
+		get_scissors(context, &mut count, rects.as_mut_ptr());
+		let get_viewports: unsafe extern "system" fn(*mut c_void, *mut u32, *mut [f32; 6]) = std::mem::transmute(slot(context, 95));
+		let mut vcount = 1u32;
+		let mut viewport = [0f32; 6];
+		get_viewports(context, &mut vcount, &mut viewport);
+		((count > 0).then_some(rects[0]), [viewport[0], viewport[1], viewport[2], viewport[3]])
+	}
+}
+
 unsafe fn paint(context: *mut c_void) -> bool {
 	unsafe {
 		let mut painted = false;
@@ -168,7 +183,15 @@ unsafe fn paint(context: *mut c_void) -> bool {
 		if fits && (FORMATS_BGRA.contains(&desc.format) || FORMATS_RGBA.contains(&desc.format)) {
 			if let Some(texture) = scaled_texture(context, &desc) {
 				let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));
-				copy(context, target, 0, 0, 0, 0, texture as *mut c_void, 0, std::ptr::null());
+				// Phoenix repaints only damaged regions, so only the scissored part may be overwritten.
+				let (scissor, _) = clip_state(context);
+				match scissor {
+					Some([l, t, r, b]) if r > l && b > t && (r - l < desc.width as i32 || b - t < desc.height as i32) => {
+						let region = [l.max(0) as u32, t.max(0) as u32, 0u32, (r as u32).min(desc.width), (b as u32).min(desc.height), 1u32];
+						copy(context, target, 0, region[0], region[1], 0, texture as *mut c_void, 0, region.as_ptr() as *const c_void);
+					}
+					_ => copy(context, target, 0, 0, 0, 0, texture as *mut c_void, 0, std::ptr::null()),
+				}
 				painted = true;
 			}
 		}
@@ -251,8 +274,9 @@ unsafe fn trace_draw(context: *mut c_void, args: [u32; 4]) {
 			}
 			release(view);
 		}
+		let (scissor, viewport) = clip_state(context);
 		log_line(&format!(
-			"draw f{frame} #{} args {args:?} target {}x{} fmt {} res {:#x}",
+			"draw f{frame} #{} scissor {scissor:?} viewport {viewport:?} args {args:?} target {}x{} fmt {} res {:#x}",
 			TRACE_DRAWS.load(Ordering::Relaxed),
 			size.0,
 			size.1,
