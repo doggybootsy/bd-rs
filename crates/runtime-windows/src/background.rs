@@ -426,7 +426,7 @@ static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
 /// draw changed, which names the draw that paints each region.
 pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 	unsafe {
-		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 3000 {
+		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 1_000_000 {
 			return;
 		}
 		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
