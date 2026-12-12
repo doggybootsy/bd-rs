@@ -123,15 +123,21 @@ static DRAW_NO: AtomicU32 = AtomicU32::new(0);
 /// Debug: with `BD_TRACE_DRAWS` set, the number in `logs\skip-draw.txt` is a draw index (1-based,
 /// counted from each frame's root quad) that is not issued, to find which draw covers the picture.
 fn read_skip() {
-	if std::env::var_os("BD_TRACE_DRAWS").is_none() {
+	static STARTED: AtomicBool = AtomicBool::new(false);
+	if std::env::var_os("BD_TRACE_DRAWS").is_none() || STARTED.swap(true, Ordering::Relaxed) {
 		return;
 	}
 	let Some(path) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("BetterDiscord Phoenix").join("logs").join("skip-draw.txt")) else { return };
-	let value = std::fs::read_to_string(path).ok().and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0);
-	if SKIP.swap(value, Ordering::Relaxed) != value {
-		log_line(&format!("skip draw {value}"));
-		crate::cursor::force_redraw();
-	}
+	std::thread::spawn(move || {
+		loop {
+			let value = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0);
+			if SKIP.swap(value, Ordering::Relaxed) != value {
+				log_line(&format!("skip draw {value}"));
+				crate::cursor::force_redraw();
+			}
+			std::thread::sleep(std::time::Duration::from_millis(200));
+		}
+	});
 }
 
 unsafe fn paint(context: *mut c_void) -> bool {
