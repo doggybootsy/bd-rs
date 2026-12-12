@@ -129,7 +129,11 @@ unsafe fn paint(context: *mut c_void) -> bool {
 		let mut desc = Texture2dDesc::default();
 		get_desc(target, &mut desc);
 		let (root_w, root_h) = *ROOT.lock().unwrap();
-		let fits = desc.width >= 800 && desc.height >= 500 && desc.width.abs_diff(root_w) <= 32 && desc.height.abs_diff(root_h) <= 48;
+		static LOGGED: AtomicBool = AtomicBool::new(false);
+		let fits = desc.width >= 800 && desc.height >= 500 && desc.width.abs_diff(root_w) <= 64 && desc.height.abs_diff(root_h) <= 64;
+		if !fits && !LOGGED.swap(true, Ordering::Relaxed) {
+			log_line(&format!("background: target {}x{} format {} does not fit root {root_w}x{root_h}", desc.width, desc.height, desc.format));
+		}
 		if fits && (FORMATS_BGRA.contains(&desc.format) || FORMATS_RGBA.contains(&desc.format)) {
 			if let Some(texture) = scaled_texture(context, &desc) {
 				let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));

@@ -371,6 +371,31 @@ unsafe fn restyle_token(q: *mut u32) {
 		for (k, value) in [style.hsla[0], style.hsla[1], style.hsla[2], alpha].iter().enumerate() {
 			*q.add(12 + k) = value.to_bits();
 		}
+		dedupe_translucent(q, id);
+	}
+}
+
+static FRAME_PAINTED: Mutex<Vec<(&'static str, [u32; 8])>> = Mutex::new(Vec::new());
+
+/// Forgets which translucent quads this frame has painted; called when the root quad arrives.
+pub fn new_frame() {
+	FRAME_PAINTED.lock().unwrap().clear();
+}
+
+/// Phoenix repeats a panel's quad many times (and nests several for one panel); stacked translucent
+/// copies would add up to opaque, so each look (same id, bounds and clip) is painted once per frame.
+unsafe fn dedupe_translucent(q: *mut u32, id: &'static str) {
+	unsafe {
+		if f32::from_bits(*q.add(15)) >= 0.99 {
+			return;
+		}
+		let key = (id, [2, 3, 4, 5, 6, 7, 8, 9].map(|k| *q.add(k)));
+		let mut painted = FRAME_PAINTED.lock().unwrap();
+		if painted.contains(&key) {
+			*q.add(15) = 0f32.to_bits();
+		} else if painted.len() < 400 {
+			painted.push(key);
+		}
 	}
 }
 
@@ -474,8 +499,6 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 	unsafe {
 		let frame = FRAME.fetch_add(1, Ordering::Relaxed);
 		let pointer = crate::cursor::logical();
-		// Phoenix repeats a panel's quad many times; stacked translucent copies would turn opaque
-		let mut painted: Vec<(&str, u32, u32)> = Vec::new();
 		for i in 0..count {
 			let q = quads.add(i * 40);
 			survey(q, frame);
@@ -491,16 +514,10 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 				if let Some(id) = surface_id(x, y, w, h, f(32)) {
 					restyle_surface(q, id, [x, y, w, h]);
 					if id == "root" {
+						new_frame();
 						crate::background::root_uploaded(w, h);
 					}
-					if f(15) < 0.99 {
-						let key = (id, *q.add(2), *q.add(3));
-						if painted.contains(&key) {
-							*q.add(15) = 0f32.to_bits();
-						} else {
-							painted.push(key);
-						}
-					}
+					dedupe_translucent(q, id);
 					log_tall(q, "after");
 					continue;
 				}
