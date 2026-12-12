@@ -789,9 +789,11 @@ macro_rules! entry_points {
 		const DRAW_HOOKS: [DrawFn; SLOTS] = [$({
 			unsafe extern "system" fn f(this: *mut c_void, a: u32, b: u32, c: u32, d: u32) {
 				unsafe {
-					crate::background::before_draw(this, [a, b, c, d]);
+					let issue = crate::background::before_draw(this, [a, b, c, d]);
 					let real: DrawFn = std::mem::transmute(ORIGINALS[3][$i].load(Ordering::Acquire));
-					real(this, a, b, c, d)
+					if issue {
+						real(this, a, b, c, d)
+					}
 				}
 			}
 			f as DrawFn

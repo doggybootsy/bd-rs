@@ -60,6 +60,8 @@ fn load(state: &mut State) {
 
 /// Called when a frame's root quad is uploaded.
 pub fn root_uploaded(w: f32, h: f32) {
+	read_skip();
+	DRAW_NO.store(0, Ordering::Relaxed);
 	TRACE_FRAMES.fetch_add(1, Ordering::Relaxed);
 	TRACE_DRAWS.store(0, Ordering::Relaxed);
 	let mut state = STATE.lock().unwrap();
@@ -105,10 +107,30 @@ struct SubresourceData {
 }
 
 /// Runs in front of every draw call; cheap unless a root quad was just uploaded.
-pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) {
+pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) -> bool {
 	trace_draw(context, args);
+	let skip = SKIP.load(Ordering::Relaxed);
+	let skipped = skip != 0 && DRAW_NO.fetch_add(1, Ordering::Relaxed) + 1 == skip;
 	if PENDING.load(Ordering::Acquire) && unsafe { paint(context) } {
 		PENDING.store(false, Ordering::Release);
+	}
+	!skipped
+}
+
+static SKIP: AtomicU32 = AtomicU32::new(0);
+static DRAW_NO: AtomicU32 = AtomicU32::new(0);
+
+/// Debug: with `BD_TRACE_DRAWS` set, the number in `logs\skip-draw.txt` is a draw index (1-based,
+/// counted from each frame's root quad) that is not issued, to find which draw covers the picture.
+fn read_skip() {
+	if std::env::var_os("BD_TRACE_DRAWS").is_none() {
+		return;
+	}
+	let Some(path) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("BetterDiscord Phoenix").join("logs").join("skip-draw.txt")) else { return };
+	let value = std::fs::read_to_string(path).ok().and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0);
+	if SKIP.swap(value, Ordering::Relaxed) != value {
+		log_line(&format!("skip draw {value}"));
+		crate::cursor::force_redraw();
 	}
 }
 
