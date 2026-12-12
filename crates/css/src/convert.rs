@@ -42,6 +42,11 @@ const MUTED: &[&str] = &["--text-muted", "--header-secondary", "--interactive-no
 const BORDER: &[&str] = &["--background-modifier-accent", "--border-color"];
 
 pub fn convert(source: &str, name: &str) -> Converted {
+	convert_with(source, name, None)
+}
+
+/// `radius` (px) rounds the sidebar, members list and chat panels.
+pub fn convert_with(source: &str, name: &str, radius: Option<f32>) -> Converted {
 	let mut out = Converted::default();
 	let mut vars = cascade_root(source);
 	add_known_theme_vars(&mut vars);
@@ -140,6 +145,10 @@ pub fn convert(source: &str, name: &str) -> Converted {
 		black,
 		"accent",
 	);
+	if let Some(r) = radius {
+		let _ = writeln!(css, "\t#sidebar-nav,\n\t#members-list,\n\t#chat-messages-section {{\n\t\tborder-radius: {r}px;\n\t}}\n");
+		used.push(format!("panels: rounded {r}px (--radius)"));
+	}
 	for (picked, id, role) in [(&text, "#text", "text"), (&muted, "#text-muted", "muted text and icons")] {
 		let Some((from, c)) = picked else { continue };
 		if c.a < 1.0 {

@@ -862,3 +862,9 @@ fn convert_reports_themes_without_a_palette() {
 	let c = bd_css::convert::convert(".foo { color: red; }", "Plain");
 	assert!(c.report.iter().any(|l| l.contains("nothing to convert")));
 }
+
+#[test]
+fn convert_can_round_the_panels() {
+	let c = bd_css::convert::convert_with(".theme-dark { --background-primary: #101820; }", "R", Some(12.0));
+	assert!(c.css.contains("border-radius: 12px"), "{}", c.css);
+}
