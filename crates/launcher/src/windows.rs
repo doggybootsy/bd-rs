@@ -22,6 +22,9 @@ struct Args {
 	/// Start the cached copy with a separate data directory. Phoenix registers discord:// in this Windows account.
 	#[arg(long, conflicts_with = "prepare")]
 	launch: bool,
+	/// Start the installed Phoenix directly (bypassing the Discord.exe stub, which can fall back to Electron).
+	#[arg(long, conflicts_with_all = ["prepare", "launch", "pid"])]
+	start: bool,
 	/// Use the visible windows of this already running Phoenix process.
 	#[arg(long, conflicts_with_all = ["prepare", "launch"])]
 	pid: Option<u32>,
@@ -111,6 +114,17 @@ pub fn run() -> Result<ExitCode> {
 			pid: child.id(),
 			handle: OwnedHandle::from(child),
 		}
+	} else if args.start {
+		let exe = installed_phoenix()?;
+		let child = Command::new(&exe)
+			.current_dir(exe.parent().context("missing Phoenix directory")?)
+			.spawn()
+			.with_context(|| format!("starting {}", exe.display()))?;
+		Session {
+			image: exe,
+			pid: child.id(),
+			handle: OwnedHandle::from(child),
+		}
 	} else {
 		Session::running(args.pid)?
 	};
@@ -163,6 +177,24 @@ pub fn run() -> Result<ExitCode> {
 		bail!("Phoenix exited with code {status}; client window observed: {started}");
 	}
 	Ok(ExitCode::SUCCESS)
+}
+
+/// The newest `%LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe`. Clears the crash counter first: after a few killed
+/// runs the Discord.exe stub falls back to the Electron client.
+fn installed_phoenix() -> Result<PathBuf> {
+	let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?).join("Discord");
+	let mut builds: Vec<PathBuf> = fs::read_dir(&root)
+		.with_context(|| format!("reading {}", root.display()))?
+		.filter_map(|e| e.ok())
+		.map(|e| e.path())
+		.filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("phoenix-")))
+		.map(|p| p.join(package::EXE))
+		.filter(|exe| package::is_phoenix_exe(exe))
+		.collect();
+	builds.sort_by_key(|p| p.parent().and_then(|d| d.metadata().ok()).and_then(|m| m.modified().ok()));
+	let exe = builds.pop().with_context(|| format!("no Phoenix build under {}", root.display()))?;
+	let _ = fs::remove_file(root.join("phoenix").join("boot-state"));
+	Ok(exe)
 }
 
 /// Phoenix registers its own URL handler on Windows startup. Preserve a pre-existing handler.
