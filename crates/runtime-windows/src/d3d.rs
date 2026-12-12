@@ -383,6 +383,12 @@ unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
 		for (k, value) in style.hsla.iter().enumerate() {
 			*q.add(12 + k) = value.to_bits();
 		}
+		// `border-radius` rounds the panel; the window colour shows in the corners
+		if let Some(radius) = style.radius {
+			for k in 32..36 {
+				*q.add(k) = radius.to_bits();
+			}
+		}
 	}
 }
 

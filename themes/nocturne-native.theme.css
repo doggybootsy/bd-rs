@@ -57,10 +57,12 @@
 	#sidebar-nav,
 	#members-list {
 		background-color: var(--nt-bg-1);
+		border-radius: 12px;
 	}
 
 	#chat-messages-section {
 		background-color: var(--nt-bg-2);
+		border-radius: 12px;
 	}
 
 	#composer-edge {

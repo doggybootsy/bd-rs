@@ -123,6 +123,10 @@ To find out what a quad is, create `%LOCALAPPDATA%\BetterDiscord Phoenix\logs\qu
 
 Web themes such as ClearVision and Discord+ target Discord's DOM, which Phoenix does not have, so their selectors match nothing. `themes/native-bridge.css` is always loaded before the user's themes and reads their well-known settings instead: `--main-color` and `--hover-color` (ClearVision) and the `--dplus-*` accent and background hues (Discord+, scoped to `.theme-dark`, which the runtime's root node carries). A bridge rule only applies when the theme defines the variable it reads. Remote `@import`s are not followed and background images are not supported.
 
+### Rounded panels
+
+`border-radius` on a surface id (`#sidebar-nav`, `#members-list`, `#chat-messages-section`, ...) rounds that panel's quad; the window colour shows in the corners. Nocturne uses 12px on the sidebar, members list and chat. Phoenix draws the channel header into the chat quad, so it can't be coloured separately.
+
 ### Text and icon colours
 
 Glyph sprites (text and icons) are recoloured by lightness: near-white ones are `#text`, grey ones `#text-muted`. Set them with `color` (`#text { color: #e6e9f5; }`). Coloured glyphs (links, statuses, accent text) stay native, and alpha is kept. The converter fills both from `--text-normal` / `--header-primary` and `--text-muted` / `--header-secondary`.
