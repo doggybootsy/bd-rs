@@ -821,6 +821,40 @@ macro_rules! entry_points {
 }
 entry_points!(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63);
 
+
+const SPY_SLOTS: [usize; 5] = [12, 13, 20, 47, 50];
+const SPY_NAMES: [&str; 5] = ["DrawIndexed", "Draw", "DrawIndexedInstanced", "CopyResource", "ClearRenderTargetView"];
+static SPY_ORIG: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+pub static SPY_COUNT: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+type SpyFn = unsafe extern "system" fn(*mut c_void, usize, usize, usize, usize, usize);
+macro_rules! spy_hooks {
+	($($i:literal),*) => {
+		const SPY_HOOKS: [SpyFn; 5] = [$({
+			unsafe extern "system" fn f(this: *mut c_void, a: usize, b: usize, c: usize, d: usize, e: usize) {
+				unsafe {
+					SPY_COUNT[$i].fetch_add(1, Ordering::Relaxed);
+					let real: SpyFn = std::mem::transmute(SPY_ORIG[$i].load(Ordering::Acquire));
+					real(this, a, b, c, d, e);
+				}
+			}
+			f as SpyFn
+		}),*];
+	};
+}
+spy_hooks!(0, 1, 2, 3, 4);
+
+fn hook_spies(reference: &Reference) {
+	static DONE: AtomicUsize = AtomicUsize::new(0);
+	if DONE.swap(1, Ordering::Relaxed) != 0 || std::env::var_os("BD_TRACE_DRAWS").is_none() {
+		return;
+	}
+	for (i, slot) in SPY_SLOTS.iter().enumerate() {
+		let target = unsafe { crate::hook::resolve_thunks(reference[*slot]) };
+		let result = unsafe { crate::hook::detour(target, SPY_HOOKS[i] as usize, &SPY_ORIG[i]) };
+		log_line(&format!("spy {} {target:#x}: {}", SPY_NAMES[i], if result.is_ok() { "ok" } else { "failed" }));
+	}
+}
+
 const ROLES: [&str; 4] = ["Map", "Unmap", "UpdateSubresource", "DrawInstanced"];
 
 /// Detours one function behind a context slot. `role` is 0 Map, 1 Unmap, 2 UpdateSubresource.
@@ -875,6 +909,7 @@ pub fn install() -> Result<(), String> {
 	crate::style::refresh();
 	crate::cursor::find_window();
 	let started = std::time::Instant::now();
+	hook_spies(&reference);
 	let first = hook_targets(&reference, true);
 	log_line(&format!("install: hooked {first} function(s), scan took {} ms", started.elapsed().as_millis()));
 	// Phoenix creates devices later; their vtable copies can point at more implementations.
@@ -899,6 +934,9 @@ pub fn install() -> Result<(), String> {
 				UNMAP_DATA.load(Ordering::Relaxed),
 				UPDATE_CALLS.load(Ordering::Relaxed)
 			));
+			if std::env::var_os("BD_TRACE_DRAWS").is_some() {
+				log_line(&format!("spy counts: {:?}", SPY_COUNT.iter().map(|c| c.load(Ordering::Relaxed)).collect::<Vec<_>>()));
+			}
 			if n > 0 {
 				log_line(&format!("rescan: hooked {n} new function(s)"));
 			}
