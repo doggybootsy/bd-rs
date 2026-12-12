@@ -442,7 +442,7 @@ unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
 		apply_border(q, &style);
 		if id == "members-list" && std::env::var_os("BD_DEBUG_MEMBERS").is_some() {
 			// debug: tint each members quad's border by its x so a screenshot shows which one is visible
-			let colour = if bounds[0] < 1150.0 { [0.0, 1.0, 0.5, 1.0] } else if bounds[0] < 1200.0 { [0.333, 1.0, 0.5, 1.0] } else { [0.167, 1.0, 0.5, 1.0] };
+			let colour: [f32; 4] = if bounds[0] < 1150.0 { [0.0, 1.0, 0.5, 1.0] } else if bounds[0] < 1200.0 { [0.333, 1.0, 0.5, 1.0] } else { [0.167, 1.0, 0.5, 1.0] };
 			for (k, v) in colour.iter().enumerate() {
 				*q.add(28 + k) = v.to_bits();
 			}
