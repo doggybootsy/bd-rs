@@ -415,7 +415,7 @@ unsafe fn survey_targets(context: *mut c_void, args: [u32; 4]) {
 	}
 }
 
-const PROBES: [(u32, u32, &str); 4] = [(700, 600, "chat-low"), (700, 200, "chat-up"), (1300, 500, "members"), (200, 200, "sidebar")];
+const PROBES: [(u32, u32, &str); 4] = [(700, 620, "chat-grey"), (700, 200, "chat-up"), (1300, 500, "members"), (200, 450, "side-grey")];
 static PROBE_LAST: Mutex<[u32; 4]> = Mutex::new([0; 4]);
 static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
 
@@ -423,7 +423,7 @@ static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
 /// draw changed, which names the draw that paints each region.
 pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 	unsafe {
-		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 150 {
+		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 3000 {
 			return;
 		}
 		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
