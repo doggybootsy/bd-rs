@@ -21,4 +21,17 @@
 		border-radius: 12px;
 		border: 1px solid rgba(255, 255, 255, 0.18);
 	}
+
+	/* Phoenix repeats these fills for lists, headers and the title bar; they need the alpha too. */
+	#bg-tertiary {
+		background-color: rgba(14, 16, 24, 0.35);
+	}
+
+	#bg-primary {
+		background-color: rgba(19, 22, 34, 0.4);
+	}
+
+	#bg-secondary {
+		background-color: rgba(24, 28, 42, 0.45);
+	}
 }
