@@ -675,7 +675,7 @@ unsafe fn sniff(desc: &BufferDesc, data: *const u8) {
 	}
 }
 
-type Reference = [usize; 49];
+type Reference = [usize; 64];
 
 fn references() -> Vec<Reference> {
 	let mut found: Vec<Reference> = Vec::new();
