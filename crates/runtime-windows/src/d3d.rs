@@ -371,7 +371,7 @@ fn surface_id(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<&'static st
 
 unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
 	unsafe {
-		let Some(style) = crate::style::node_style(id, 0) else { return };
+		let Some(style) = crate::style::surface_style(id, 0) else { return };
 		let tag = (id, bounds[2].to_bits() ^ bounds[0].to_bits());
 		{
 			let mut seen = SURFACES_SEEN.lock().unwrap();
@@ -380,8 +380,10 @@ unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
 				log_line(&format!("surface #{id} x {} y {} w {} h {} -> hsla {:?}", bounds[0], bounds[1], bounds[2], bounds[3], style.hsla));
 			}
 		}
-		for (k, value) in style.hsla.iter().enumerate() {
-			*q.add(12 + k) = value.to_bits();
+		if style.has_fill {
+			for (k, value) in style.hsla.iter().enumerate() {
+				*q.add(12 + k) = value.to_bits();
+			}
 		}
 		// `border-radius` rounds the panel; the window colour shows in the corners
 		if let Some(radius) = style.radius {

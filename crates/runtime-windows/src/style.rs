@@ -21,6 +21,8 @@ use std::time::SystemTime;
 pub struct RowStyle {
 	pub hsla: [f32; 4],
 	pub radius: Option<f32>,
+	/// false when the theme only sets a border or radius: the native fill stays
+	pub has_fill: bool,
 	/// `border-color` and `border-width` (top edge, used for all four)
 	pub border: Option<([f32; 4], f32)>,
 }
@@ -164,6 +166,11 @@ pub fn row_style(hovered: bool, selected: bool) -> Option<RowStyle> {
 
 /// The theme's look for a node with this id, cached until a theme changes.
 pub fn node_style(id: &'static str, state: u32) -> Option<RowStyle> {
+	surface_style(id, state).filter(|s| s.has_fill)
+}
+
+/// Like `node_style`, but also returns styles that set only a border or radius.
+pub fn surface_style(id: &'static str, state: u32) -> Option<RowStyle> {
 	let mut guard = STYLER.lock().ok()?;
 	let styler = guard.as_mut()?;
 	if let Some(hit) = styler.cache.get(&(id, state)) {
@@ -188,7 +195,10 @@ fn compute(engine: &StyleEngine, id: &str, state: u32) -> Option<RowStyle> {
 	let style = engine.compute(tree.node(node), Some(&parent));
 	// text ids (`#text`, `#text-muted`) are coloured with `color`, everything else with `background-color`
 	let prop = if id.starts_with("text") { P::Color } else { P::BackgroundColor };
-	let Some(Value::Color(Color::Rgba(color))) = style.get(prop) else { return None };
+	let fill = match style.get(prop) {
+		Some(Value::Color(Color::Rgba(color))) => Some(*color),
+		_ => None,
+	};
 	let ctx = engine.length_ctx(&style);
 	let radius = match style.get(P::BorderTopLeftRadius) {
 		Some(Value::Length(l)) => Some(l.resolve(&ctx).px),
@@ -201,5 +211,8 @@ fn compute(engine: &StyleEngine, id: &str, state: u32) -> Option<RowStyle> {
 		}
 		_ => None,
 	};
-	Some(RowStyle { hsla: hsla(*color), radius, border })
+	if fill.is_none() && radius.is_none() && border.is_none() {
+		return None;
+	}
+	Some(RowStyle { hsla: fill.map(hsla).unwrap_or([0.0; 4]), radius, has_fill: fill.is_some(), border })
 }
