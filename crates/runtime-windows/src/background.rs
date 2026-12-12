@@ -253,6 +253,7 @@ unsafe fn trace_draw(context: *mut c_void, args: [u32; 4]) {
 		if std::env::var_os("BD_TRACE_DRAWS").is_none() {
 			return;
 		}
+		survey_targets(context, args);
 		let frame = TRACE_FRAMES.load(Ordering::Relaxed);
 		if frame == 0 || frame > 40 || TRACE_DRAWS.fetch_add(1, Ordering::Relaxed) >= 120 {
 			return;
@@ -283,5 +284,42 @@ unsafe fn trace_draw(context: *mut c_void, args: [u32; 4]) {
 			size.2,
 			size.3
 		));
+	}
+}
+
+static TARGETS: Mutex<Vec<(u32, u32, u32, usize)>> = Mutex::new(Vec::new());
+
+/// Debug: logs each distinct render target (size, format, resource) that any draw hits, so
+/// offscreen passes and extra swapchains show up with their first draw.
+unsafe fn survey_targets(context: *mut c_void, args: [u32; 4]) {
+	unsafe {
+		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
+		let mut view = std::ptr::null_mut();
+		get_targets(context, 1, &mut view, std::ptr::null_mut());
+		if view.is_null() {
+			log_line("target none (draw without render target)");
+			return;
+		}
+		let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(view, 7));
+		let mut target = std::ptr::null_mut();
+		get_resource(view, &mut target);
+		release(view);
+		if target.is_null() {
+			return;
+		}
+		let get_desc: unsafe extern "system" fn(*mut c_void, *mut Texture2dDesc) = std::mem::transmute(slot(target, 10));
+		let mut desc = Texture2dDesc::default();
+		get_desc(target, &mut desc);
+		let key = (desc.width, desc.height, desc.format, target as usize);
+		release(target);
+		let mut seen = TARGETS.lock().unwrap();
+		if seen.len() < 200 && !seen.contains(&key) {
+			seen.push(key);
+			let (scissor, viewport) = clip_state(context);
+			log_line(&format!(
+				"target {}x{} fmt {} bind {:#x} usage {} res {:#x} first draw args {args:?} scissor {scissor:?} viewport {viewport:?}",
+				key.0, key.1, key.2, desc.bind, desc.usage, key.3
+			));
+		}
 	}
 }
