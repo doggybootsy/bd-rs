@@ -175,3 +175,15 @@ BGRA/RGBA 8-bit format, it only covers the main window, and there is no blur or 
 - With every panel and palette fill at alpha 0 the chat, members, title bar and rail stay flat dark. Skipping any single `DrawInstanced` (or all of them) changes none of those regions, so they are not painted by the draws seen through the hooked context. The sidebar picture only comes from our own copy.
 - Debug switches: `BD_TRACE_DRAWS` (logs draws, render targets, scissor and viewport; `logs\skip-draw.txt` skips one draw index, 999 skips all).
 - Open: find what paints chat/members/rail/title (another context or command list, or another draw call type) before the copy approach can work; a robust version probably needs to composite the picture in a shader at the root quad instead of copying.
+
+### Background image: state at the pause
+
+What works: the picture shows behind the title bar, rail, sidebar, chat and members on full frames. A pre-scaled copy goes into every window-sized target once per frame (clipped to the scissor on partial frames), and `fix_blend` re-applies Phoenix's alpha-blend state on unblended passes. Phoenix paints only with `DrawInstanced`.
+
+Findings:
+- The first draw of a full frame (about 54 instances) runs with blending off. Unblended passes write the source rgb and alpha unchanged, so translucent panels overwrite the picture (`0x7f131622`) instead of blending. Re-applying a cached blend state (`OMSetBlendState`) fixes full frames in steady state.
+- Partial (damage) frames draw into a window-sized target whose probes read a uniform value (white, then grey `0xff7b7c80` after panels blend onto it), even outside the scissor. This points to an offscreen layer cleared white or transparent and later composited opaquely over the picture. That causes the remaining glitches: dark opaque patches in chat and members, grey bands in the sidebar, stale hover patches and a white edge on the rail.
+- Not yet found: the composite step (maybe `CopySubresourceRegion`, not spied), or whether the probe readback is wrong. `BD_TRACE_DRAWS` now also dumps quarter-size BMPs of that target to `logs\dump` for partial frames after frame 400, and logs spy counts. The shots37 to shots39 runs produced no dumps for flag-file reasons, so the dump is unverified.
+- Untried: compositing the picture in a shader at the root quad.
+
+Treat the background as experimental: idle is mostly right, hover redraws glitch. `themes/clearvision-background.native.theme.css` combines the ClearVision palette with the translucent panels.
