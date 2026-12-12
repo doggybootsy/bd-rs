@@ -167,3 +167,11 @@ that have an alpha below 1 show it through. The picture is `background.png`/`.jp
 makes the root transparent and the panels about 50% opaque. Repeated copies of a translucent panel quad
 are zeroed after the first, so they don't stack up to opaque. Limits: the render target must be a
 BGRA/RGBA 8-bit format, it only covers the main window, and there is no blur or per-panel image.
+
+### Background image: findings so far
+
+- Phoenix (Zed's GPUI) draws into about 21 render targets per session: the window's own buffers plus many offscreen targets, several the same size as the window. Copying the picture into "the first target after the root quad" hit the wrong ones and glitched the sidebar; copying only into targets seen with a full-window scissor stopped that but not the glitches.
+- Phoenix only redraws damaged regions (scissor set per draw), so a full-target copy on a partial frame stomps on what was not repainted.
+- With every panel and palette fill at alpha 0 the chat, members, title bar and rail stay flat dark. Skipping any single `DrawInstanced` (or all of them) changes none of those regions, so they are not painted by the draws seen through the hooked context. The sidebar picture only comes from our own copy.
+- Debug switches: `BD_TRACE_DRAWS` (logs draws, render targets, scissor and viewport; `logs\skip-draw.txt` skips one draw index, 999 skips all).
+- Open: find what paints chat/members/rail/title (another context or command list, or another draw call type) before the copy approach can work; a robust version probably needs to composite the picture in a shader at the root quad instead of copying.
