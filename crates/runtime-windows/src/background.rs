@@ -79,6 +79,9 @@ unsafe fn slot(object: *mut c_void, index: usize) -> usize {
 
 unsafe fn release(object: *mut c_void) {
 	unsafe {
+		if object.is_null() {
+			return;
+		}
 		let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(slot(object, 2));
 		f(object);
 	}
@@ -115,7 +118,80 @@ pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) -> bool {
 	if PENDING.load(Ordering::Acquire) && unsafe { paint(context) } {
 		PENDING.store(false, Ordering::Release);
 	}
+	if !skipped {
+		unsafe { fix_blend(context) };
+	}
 	!skipped
+}
+
+static BLEND: Mutex<usize> = Mutex::new(0);
+static RESTORE: Mutex<Option<(usize, [f32; 4], u32)>> = Mutex::new(None);
+
+/// Some of Phoenix's passes (the opaque fills) draw with blending off, which would overwrite the picture
+/// with a translucent panel's own colour. Those draws into the window get an alpha-blend state borrowed from
+/// one of Phoenix's own blended draws.
+unsafe fn fix_blend(context: *mut c_void) {
+	unsafe {
+		if !STATE.lock().unwrap().source.is_some() {
+			return;
+		}
+		let get: unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut f32, *mut u32) = std::mem::transmute(slot(context, 91));
+		let mut state = std::ptr::null_mut();
+		let (mut factor, mut mask) = ([0f32; 4], 0u32);
+		get(context, &mut state, factor.as_mut_ptr(), &mut mask);
+		let mut enabled = false;
+		if !state.is_null() {
+			let get_desc: unsafe extern "system" fn(*mut c_void, *mut [u32; 66]) = std::mem::transmute(slot(state, 7));
+			let mut desc = [0u32; 66];
+			get_desc(state, &mut desc);
+			enabled = desc[2] != 0;
+		}
+		let mut cache = BLEND.lock().unwrap();
+		if enabled {
+			let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(slot(state, 1));
+			add_ref(state);
+			if *cache != 0 {
+				release(*cache as *mut c_void);
+			}
+			*cache = state as usize;
+			release(state);
+			return;
+		}
+		if *cache == 0 {
+			release(state);
+			return;
+		}
+		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
+		let mut view = std::ptr::null_mut();
+		get_targets(context, 1, &mut view, std::ptr::null_mut());
+		if view.is_null() {
+			release(state);
+			return;
+		}
+		let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(view, 7));
+		let mut target = std::ptr::null_mut();
+		get_resource(view, &mut target);
+		release(view);
+		let main = !target.is_null() && MAIN.lock().unwrap().contains(&(target as usize));
+		release(target);
+		if !main {
+			release(state);
+			return;
+		}
+		let set: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32) = std::mem::transmute(slot(context, 35));
+		set(context, *cache as *mut c_void, factor.as_ptr(), mask);
+		*RESTORE.lock().unwrap() = Some((state as usize, factor, mask));
+	}
+}
+
+/// Puts back the blend state `fix_blend` replaced.
+pub unsafe fn restore_blend(context: *mut c_void) {
+	unsafe {
+		let Some((state, factor, mask)) = RESTORE.lock().unwrap().take() else { return };
+		let set: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32) = std::mem::transmute(slot(context, 35));
+		set(context, state as *mut c_void, factor.as_ptr(), mask);
+		release(state as *mut c_void);
+	}
 }
 
 static SKIP: AtomicU32 = AtomicU32::new(0);
