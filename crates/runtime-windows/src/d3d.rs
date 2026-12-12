@@ -219,6 +219,30 @@ unsafe fn log_tall(q: *const u32, stage: &str) {
 	}
 }
 
+static POINT_SEEN: Mutex<Vec<[u32; 7]>> = Mutex::new(Vec::new());
+
+/// Every quad (in draw order) covering a point just inside the members column's left edge.
+unsafe fn log_point(q: *const u32, index: usize) {
+	unsafe {
+		let f = |i: usize| f32::from_bits(*q.add(i));
+		let (px, py) = (1220.0, 300.0);
+		if !(f(2) <= px && px < f(2) + f(4) && f(3) <= py && py < f(3) + f(5)) || f(15) <= 0.0 {
+			return;
+		}
+		let key = [index as u32, *q.add(2), *q.add(4), *q.add(12), *q.add(13), *q.add(14), *q.add(15)];
+		let mut seen = POINT_SEEN.lock().unwrap();
+		if seen.len() >= 150 || seen.contains(&key) {
+			return;
+		}
+		seen.push(key);
+		log_line(&format!(
+			"point #{index} type {:#x} x {} y {} w {} h {} fill {:.3} {:.3} {:.3} {:.2} border {:.3} {:.3} {:.3} {:.2} widths {} {} radii {} words10 {:#x} {:#x} 11 {:#x} 16-19 {:.2} {:.2} {:.2} {:.2} 20-27 {:.2} {:.2} {:.2} {:.2}",
+			*q, f(2), f(3), f(4), f(5), f(12), f(13), f(14), f(15), f(28), f(29), f(30), f(31), f(36), f(37), f(32),
+			*q.add(10), *q.add(11), *q.add(1), f(16), f(17), f(18), f(19), f(20), f(21), f(22), f(23)
+		));
+	}
+}
+
 static MAP_KEYS: Mutex<Vec<[u32; 6]>> = Mutex::new(Vec::new());
 
 static MAP_ON: AtomicBool = AtomicBool::new(false);
@@ -442,6 +466,7 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			let q = quads.add(i * 40);
 			survey(q, frame);
 			log_tall(q, "before");
+			log_point(q, i);
 			let f = |k: usize| f32::from_bits(*q.add(k));
 			let (x, y, w, h) = (f(2), f(3), f(4), f(5));
 			if map_mode() && *q.add(10) == 0 && f(15) > 0.0 && w >= 2.0 && h >= 2.0 {
