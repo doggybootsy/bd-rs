@@ -558,7 +558,7 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			}
 			apply_border(q, &style);
 		}
-		if std::env::var_os("BD_TRACE_DRAWS").is_some() && frame % 7 == 3 && frame < 40 {
+		if std::env::var_os("BD_TRACE_DRAWS").is_some() && frame < 40 {
 			for i in 0..count {
 				let q = quads.add(i * 40);
 				let f = |k: usize| f32::from_bits(*q.add(k));
