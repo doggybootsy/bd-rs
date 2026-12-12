@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-static MAIN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static FRAME_PAINTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// Root quad size seen with the last upload; only a render target of this size is painted.
 static ROOT: Mutex<(u32, u32)> = Mutex::new((0, 0));
@@ -63,6 +63,7 @@ fn load(state: &mut State) {
 pub fn root_uploaded(w: f32, h: f32) {
 	read_skip();
 	DRAW_NO.store(0, Ordering::Relaxed);
+	FRAME_PAINTED.lock().unwrap().clear();
 	TRACE_FRAMES.fetch_add(1, Ordering::Relaxed);
 	TRACE_DRAWS.store(0, Ordering::Relaxed);
 	let mut state = STATE.lock().unwrap();
@@ -115,8 +116,8 @@ pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) -> bool {
 	trace_draw(context, args);
 	let skip = SKIP.load(Ordering::Relaxed);
 	let skipped = skip != 0 && (DRAW_NO.fetch_add(1, Ordering::Relaxed) + 1 == skip || skip == 999);
-	if PENDING.load(Ordering::Acquire) && unsafe { paint(context) } {
-		PENDING.store(false, Ordering::Release);
+	if PENDING.load(Ordering::Acquire) {
+		unsafe { paint(context) };
 	}
 	if !skipped {
 		unsafe { fix_blend(context) };
@@ -173,7 +174,7 @@ unsafe fn fix_blend(context: *mut c_void) {
 		let mut target = std::ptr::null_mut();
 		get_resource(view, &mut target);
 		release(view);
-		let main = !target.is_null() && MAIN.lock().unwrap().contains(&(target as usize));
+		let main = !target.is_null() && FRAME_PAINTED.lock().unwrap().contains(&(target as usize));
 		release(target);
 		if !main {
 			release(state);
@@ -261,18 +262,20 @@ unsafe fn paint(context: *mut c_void) -> bool {
 			log_line(&format!("background: target {}x{} format {} does not fit root {root_w}x{root_h}", desc.width, desc.height, desc.format));
 		}
 		if fits && (FORMATS_BGRA.contains(&desc.format) || FORMATS_RGBA.contains(&desc.format)) {
-			// Phoenix draws many same-sized offscreen targets too. The window's own buffers are the
-			// ones seen with a full-window scissor; later partial redraws of them only get their scissor repainted.
+			// Phoenix renders partial redraws into window-sized offscreen layers that are composited
+			// opaquely over the window, so every such target gets the picture under its scissor, once a frame.
 			let (scissor, _) = clip_state(context);
-			let full = scissor.is_some_and(|[l, t, r, b]| r - l >= root_w as i32 - 2 && b - t >= root_h as i32 - 2);
-			let known = MAIN.lock().unwrap().contains(&(target as usize));
-			if full && !known {
-				let mut main = MAIN.lock().unwrap();
-				if main.len() < 8 {
-					main.push(target as usize);
+			let full = scissor.is_none_or(|[l, t, r, b]| r - l >= root_w as i32 - 2 && b - t >= root_h as i32 - 2);
+			let first = {
+				let mut done = FRAME_PAINTED.lock().unwrap();
+				if done.contains(&(target as usize)) {
+					false
+				} else {
+					done.push(target as usize);
+					true
 				}
-			}
-			if full || known {
+			};
+			if first {
 				if let Some(texture) = scaled_texture(context, &desc) {
 					let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));
 					match scissor {
