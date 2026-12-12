@@ -125,6 +125,7 @@ pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) -> bool {
 }
 
 static BLEND: Mutex<usize> = Mutex::new(0);
+static BLEND_FIXED: AtomicBool = AtomicBool::new(false);
 static RESTORE: Mutex<Option<(usize, [f32; 4], u32)>> = Mutex::new(None);
 
 /// Some of Phoenix's passes (the opaque fills) draw with blending off, which would overwrite the picture
@@ -181,6 +182,7 @@ unsafe fn fix_blend(context: *mut c_void) {
 		let set: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32) = std::mem::transmute(slot(context, 35));
 		set(context, *cache as *mut c_void, factor.as_ptr(), mask);
 		*RESTORE.lock().unwrap() = Some((state as usize, factor, mask));
+		BLEND_FIXED.store(true, Ordering::Relaxed);
 	}
 }
 
@@ -188,6 +190,7 @@ unsafe fn fix_blend(context: *mut c_void) {
 pub unsafe fn restore_blend(context: *mut c_void) {
 	unsafe {
 		let Some((state, factor, mask)) = RESTORE.lock().unwrap().take() else { return };
+		BLEND_FIXED.store(false, Ordering::Relaxed);
 		let set: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32) = std::mem::transmute(slot(context, 35));
 		set(context, state as *mut c_void, factor.as_ptr(), mask);
 		release(state as *mut c_void);
@@ -412,7 +415,7 @@ unsafe fn survey_targets(context: *mut c_void, args: [u32; 4]) {
 	}
 }
 
-const PROBES: [(u32, u32, &str); 4] = [(700, 300, "chat"), (20, 500, "rail"), (1300, 500, "members"), (200, 500, "sidebar")];
+const PROBES: [(u32, u32, &str); 4] = [(700, 600, "chat-low"), (700, 200, "chat-up"), (1300, 500, "members"), (200, 200, "sidebar")];
 static PROBE_LAST: Mutex<[u32; 4]> = Mutex::new([0; 4]);
 static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
 
@@ -420,7 +423,7 @@ static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
 /// draw changed, which names the draw that paints each region.
 pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 	unsafe {
-		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 60 {
+		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 150 {
 			return;
 		}
 		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
@@ -465,10 +468,6 @@ pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 		let map: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut [usize; 3]) -> i32 = std::mem::transmute(slot(context, 14));
 		let unmap: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) = std::mem::transmute(slot(context, 15));
 		let (scissor, _) = clip_state(context);
-		if !scissor.is_some_and(|[l, _, r, _]| r - l >= root_w as i32 - 2) {
-			release(target);
-			return;
-		}
 		let mut last = PROBE_LAST.lock().unwrap();
 		for (i, (x, y, name)) in PROBES.iter().enumerate() {
 			let region = [*x, *y, 0u32, *x + 1, *y + 1, 1u32];
@@ -480,10 +479,11 @@ pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 				if value != last[i] {
 					last[i] = value;
 					log_line(&format!(
-						"probe f{} draw #{} {name} ({x},{y}) bgra {:#010x} args {args:?} scissor {scissor:?} res {:#x}",
+						"probe f{} draw #{} {name} ({x},{y}) bgra {:#010x} args {args:?} scissor {scissor:?} blendfix {} res {:#x}",
 						TRACE_FRAMES.load(Ordering::Relaxed),
 						TRACE_DRAWS.load(Ordering::Relaxed),
 						value,
+						BLEND_FIXED.load(Ordering::Relaxed),
 						target as usize
 					));
 				}
