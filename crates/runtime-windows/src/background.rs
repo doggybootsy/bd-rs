@@ -110,7 +110,7 @@ struct SubresourceData {
 pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) -> bool {
 	trace_draw(context, args);
 	let skip = SKIP.load(Ordering::Relaxed);
-	let skipped = skip != 0 && DRAW_NO.fetch_add(1, Ordering::Relaxed) + 1 == skip;
+	let skipped = skip != 0 && (DRAW_NO.fetch_add(1, Ordering::Relaxed) + 1 == skip || skip == 999);
 	if PENDING.load(Ordering::Acquire) && unsafe { paint(context) } {
 		PENDING.store(false, Ordering::Release);
 	}
