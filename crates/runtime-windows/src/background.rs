@@ -344,7 +344,7 @@ static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
 /// draw changed, which names the draw that paints each region.
 pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 	unsafe {
-		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 14 {
+		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 60 {
 			return;
 		}
 		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
@@ -389,6 +389,10 @@ pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 		let map: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut [usize; 3]) -> i32 = std::mem::transmute(slot(context, 14));
 		let unmap: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) = std::mem::transmute(slot(context, 15));
 		let (scissor, _) = clip_state(context);
+		if !scissor.is_some_and(|[l, _, r, _]| r - l >= root_w as i32 - 2) {
+			release(target);
+			return;
+		}
 		let mut last = PROBE_LAST.lock().unwrap();
 		for (i, (x, y, name)) in PROBES.iter().enumerate() {
 			let region = [*x, *y, 0u32, *x + 1, *y + 1, 1u32];
