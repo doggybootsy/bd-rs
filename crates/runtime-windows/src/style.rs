@@ -21,6 +21,8 @@ use std::time::SystemTime;
 pub struct RowStyle {
 	pub hsla: [f32; 4],
 	pub radius: Option<f32>,
+	/// `border-color` and `border-width` (top edge, used for all four)
+	pub border: Option<([f32; 4], f32)>,
 }
 
 struct Loaded {
@@ -192,5 +194,12 @@ fn compute(engine: &StyleEngine, id: &str, state: u32) -> Option<RowStyle> {
 		Some(Value::Length(l)) => Some(l.resolve(&ctx).px),
 		_ => None,
 	};
-	Some(RowStyle { hsla: hsla(*color), radius })
+	let border = match (style.get(P::BorderTopColor), style.get(P::BorderTopWidth)) {
+		(Some(Value::Color(Color::Rgba(c))), Some(Value::Length(l))) => {
+			let w = l.resolve(&ctx).px;
+			(w > 0.0).then(|| (hsla(*c), w))
+		}
+		_ => None,
+	};
+	Some(RowStyle { hsla: hsla(*color), radius, border })
 }

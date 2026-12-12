@@ -389,6 +389,20 @@ unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
 				*q.add(k) = radius.to_bits();
 			}
 		}
+		apply_border(q, &style);
+	}
+}
+
+/// Writes the theme's border onto a quad: colour in words 28-31, widths in 36-39.
+unsafe fn apply_border(q: *mut u32, style: &crate::style::RowStyle) {
+	unsafe {
+		let Some((colour, width)) = style.border else { return };
+		for (k, v) in colour.iter().enumerate() {
+			*q.add(28 + k) = v.to_bits();
+		}
+		for k in 36..40 {
+			*q.add(k) = width.to_bits();
+		}
 	}
 }
 
@@ -447,6 +461,7 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 					*q.add(k) = radius.to_bits();
 				}
 			}
+			apply_border(q, &style);
 		}
 	}
 }

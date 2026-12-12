@@ -127,6 +127,8 @@ Web themes such as ClearVision and Discord+ target Discord's DOM, which Phoenix 
 
 `border-radius` on a surface id (`#sidebar-nav`, `#members-list`, `#chat-messages-section`, ...) rounds that panel's quad; the window colour shows in the corners. Nocturne uses 12px on the sidebar, members list and chat. Phoenix draws the channel header into the chat quad, so it can't be coloured separately.
 
+`border` (`border-color` + `border-width`, top edge for all four) works the same way on surface ids and rows.
+
 ### Text and icon colours
 
 Glyph sprites (text and icons) are recoloured by lightness: near-white ones are `#text`, grey ones `#text-muted`. Set them with `color` (`#text { color: #e6e9f5; }`). Coloured glyphs (links, statuses, accent text) stay native, and alpha is kept. The converter fills both from `--text-normal` / `--header-primary` and `--text-muted` / `--header-secondary`.

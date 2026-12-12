@@ -1,0 +1,56 @@
+/**
+ * @name Discord+ (native)
+ * @description Converted by `bd theme-convert` from the web theme Discord+.
+ * Only its palette carries over; rules aimed at Discord's DOM, images and glass effects do not.
+ */
+
+@media (platform: desktop) {
+	#root,
+	#bg-tertiary {
+		background-color: #14060f;
+	}
+
+	#sidebar-nav,
+	#members-list {
+		background-color: #1f0a18;
+	}
+
+	#chat-messages-section,
+	#bg-primary {
+		background-color: #1f0a18;
+	}
+
+	#bg-secondary,
+	#bg-profile,
+	#composer-field,
+	#user-panels {
+		background-color: #2e0f24;
+	}
+
+	#bg-floating,
+	#bg-menu,
+	#bg-profile-card,
+	#scrollbar {
+		background-color: #3c152f;
+	}
+
+	#ch-wrap:selected {
+		background-color: #7e205f;
+	}
+
+	#accent,
+	#accent-soft,
+	#mention-bar,
+	#overlay,
+	#overlay-light {
+		background-color: #7e205f;
+	}
+
+	#sidebar-nav,
+	#members-list,
+	#chat-messages-section {
+		border-radius: 12px;
+		border: 1px solid #7e205f;
+	}
+
+}

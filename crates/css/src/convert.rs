@@ -146,8 +146,10 @@ pub fn convert_with(source: &str, name: &str, radius: Option<f32>) -> Converted 
 		"accent",
 	);
 	if let Some(r) = radius {
-		let _ = writeln!(css, "\t#sidebar-nav,\n\t#members-list,\n\t#chat-messages-section {{\n\t\tborder-radius: {r}px;\n\t}}\n");
-		used.push(format!("panels: rounded {r}px (--radius)"));
+		let edge = border.as_ref().or(hover.as_ref()).or(accent.as_ref());
+		let line = edge.map(|(_, c)| format!("\n\t\tborder: 1px solid {};", hex(flat(*c, chat)))).unwrap_or_default();
+		let _ = writeln!(css, "\t#sidebar-nav,\n\t#members-list,\n\t#chat-messages-section {{\n\t\tborder-radius: {r}px;{line}\n\t}}\n");
+		used.push(format!("panels: rounded {r}px (--radius){}", edge.map(|(n, _)| format!(", 1px border from {n}")).unwrap_or_default()));
 	}
 	for (picked, id, role) in [(&text, "#text", "text"), (&muted, "#text-muted", "muted text and icons")] {
 		let Some((from, c)) = picked else { continue };

@@ -58,6 +58,7 @@
 	#members-list {
 		background-color: var(--nt-bg-1);
 		border-radius: 12px;
+		border: 1px solid var(--nt-border);
 	}
 
 	#chat-messages-section {
