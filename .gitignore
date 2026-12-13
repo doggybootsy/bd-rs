@@ -14,3 +14,11 @@ node_modules
 phoenix-builds/
 # per-build function names for stripped Phoenix builds (bd symbols)
 /phoenix-symbols/
+
+# local screenshots / debug captures. never commit.
+/shots*/
+/probe.png
+/bd_out.txt
+/bd_err.txt
+/shots*_out.txt
+/shots*_err.txt
