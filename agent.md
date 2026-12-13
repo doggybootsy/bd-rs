@@ -30,6 +30,12 @@ The Windows x64 and ARM64 port has its own [implementation and verification plan
    patcher now refuses; check `pgrep -fl "BetterDiscord Phoenix/app/"` first.
 5. Don't touch git in this repo unless asked (crates have their own nested
    `.git` dirs; the root is not a repo).
+6. **Never commit or push screenshots, captures or debug dumps** (the repo is
+   public on GitHub). Keep them in the git-ignored `shots*/` dirs (also
+   `probe.png`, `bd_out.txt`, `bd_err.txt`). On 2026-12-13 the `pc-shots`
+   branch, which held ~400 of them, was deleted from origin and scrubbed from
+   local history. Don't recreate it or `git add -f` such files; only real
+   assets (icons, theme images) belong in git.
 
 ## Decisions (from the user, 2026-11-28)
 | Topic | Decision |
