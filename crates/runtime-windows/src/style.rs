@@ -157,7 +157,7 @@ pub fn layout_sheets() -> Vec<String> {
 	sheets
 }
 
-fn hsla(c: Rgba) -> [f32; 4] {
+pub(super) fn hsla(c: Rgba) -> [f32; 4] {
 	let max = c.r.max(c.g).max(c.b);
 	let min = c.r.min(c.g).min(c.b);
 	let l = (max + min) / 2.0;
@@ -424,6 +424,20 @@ fn discordplus_separates_panels_from_wallpaper() {
 	for id in ["sidebar-nav", "members-list", "chat-messages-section"] {
 		assert_eq!(compute(&engine, id, 0).unwrap().hsla[3], 0.0);
 	}
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(super) fn inspector_css(css: &str) -> Result<(), String> {
+	static SHEET: Mutex<Option<SheetId>> = Mutex::new(None);
+	if css.len() > 256 * 1024 { return Err("Inspector CSS exceeds 256 KiB".into()); }
+	let mut guard = STYLER.lock().map_err(|_| "style engine unavailable")?;
+	let styler = guard.as_mut().ok_or("style engine unavailable")?;
+	let mut sheet = SHEET.lock().map_err(|_| "inspector unavailable")?;
+	if let Some(id) = sheet.take() { styler.engine.remove_sheet(id); }
+	if !css.is_empty() { *sheet = Some(styler.engine.add_sheet(Origin::Inspector, "Inspector", css).0); }
+	styler.cache.clear();
+	crate::phoenix_layout::invalidate();
+	Ok(())
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]

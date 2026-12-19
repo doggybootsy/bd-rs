@@ -5653,10 +5653,12 @@ name = "runtime-windows"
 version = "0.1.0"
 dependencies = [
  "css",
+ "devtools-protocol",
  "gpui-pre",
  "iced-x86",
  "image",
  "memchr",
+ "serde_json",
  "sha2",
  "ui",
  "ui-gpui",

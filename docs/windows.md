@@ -379,3 +379,30 @@ Live check (2026-12-14): tested BetterDirect with Discord+ using -100, -375, the
 Live check (2026-12-13): text could still reach the composer gutter during scroll. With members hidden, a mask spanning the header and footer can be as wide as chat. Treating it as a scrolling viewport clipped the composer. The runtime now excludes those masks and checks the original primitive's horizontal extent before applying column clips to split overlay fragments.
 
 On retest, the composer icons remained visible with members hidden, the profile covered the input, and search stayed inside the header. The Friends footer gutter was clear. BetterDirect and Hide Member List tooltips crossed column boundaries intact. The voice-participant tooltip and individual frames during the slide remain unverified. Regression tests cover split masks, repeated clipping, split damage and composer-driven widths, not presentation.
+
+### Windows native inspector and paint (experimental)
+
+Build runtime-windows with the phoenix-layout feature. The same executable hash and
+bd-layout-themes directory checks as native layout apply. Before starting the isolated
+Phoenix client, set BD_NATIVE_INSPECTOR to an absolute path ending in inspector.json
+in a private, dedicated directory. Pass that path to bd-inspector.exe after loading
+the runtime. Keep it separate from the launcher endpoint and keep its token private.
+Use Elements for GPUI scopes. Native views is empty on this endpoint.
+
+The tree samples style requests during a forced refresh, with one retry for sparse
+frames. It records at most 2048 paths up to 56 scopes deep and limits the assembled
+tree to 4096 nodes. Cached content can be missing. Shared prefixes are synthetic
+unless observed directly. Identical paths collapse and large indices are hidden.
+Keys are local to the process. There is no text capture, pointer picking or measured
+geometry here. A 0 × 0 diagram can mean that bounds are unavailable.
+
+The adapter applies solid backgrounds, a single border color (top color), per-edge
+widths, corner radii and opacity to GPUI styles before rendering. Text, icons and
+background images still need other rendering paths. Inspector CSS is temporary.
+Clear the editor and highlight before disconnecting to remove overrides immediately.
+
+Live check on isolated Phoenix 2.0.101989 with ClearVision, Friends view, 2026-12-19.
+The release build reported 471 nodes including the root. A scoped friends-list rule
+returned the expected green fill, gold 3px border, 18px corners, 0.85 opacity and
+12px left padding. Clearing the rule restored the 0px border. The desktop Elements
+panel displayed native fields for frame-drag. Other views remain unverified.

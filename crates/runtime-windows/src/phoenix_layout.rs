@@ -15,6 +15,8 @@ use std::{
 const IMAGE: &str = "12419bc30b7ed74ed5d02dbbf6da0a9ae6df7266c8d2153a9c93f461b2737085";
 const COMPUTE: usize = 0xcf99be0;
 const STYLE_SIZE: usize = 0x278;
+mod inspector;
+mod paint;
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static VERSION: AtomicUsize = AtomicUsize::new(1);
 static LITERALS: OnceLock<&'static [u8]> = OnceLock::new();
@@ -132,6 +134,7 @@ struct Layout(Vec<(usize, u32)>, Vec<(usize, u8)>);
 impl Layout {
 	fn from_css(css: &ComputedStyle) -> Self {
 		let mut words = Vec::new();
+		paint::compile(css, &mut words);
 		for (start, props) in [
 			(
 				0x140,
@@ -395,8 +398,9 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize) {
 		if cache.styles.len() >= 2048 {
 			cache.styles.clear();
 		}
-		let layout = match cache.styles.entry(path) {
-			std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+		let key = inspector::key(window, &path);
+		let entry = match cache.styles.entry(path) {
+			std::collections::hash_map::Entry::Occupied(e) => e,
 			std::collections::hash_map::Entry::Vacant(e) => {
 				let Some(css) = crate::style::layout_css(e.key()) else {
 					return;
@@ -411,9 +415,10 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize) {
 						layout.1.len()
 					));
 				}
-				e.insert(layout)
+				e.insert_entry(layout)
 			}
 		};
+		let layout = entry.get();
 		for &(offset, word) in &layout.0 {
 			if offset + 4 <= STYLE_SIZE {
 				unsafe { out.add(offset).cast::<u32>().write_unaligned(word) };
@@ -424,6 +429,7 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize) {
 				unsafe { out.add(offset).write(byte) };
 			}
 		}
+		unsafe { inspector::observe(window, key, entry.key(), out) };
 	});
 }
 
@@ -450,5 +456,9 @@ pub(super) fn install(base: *const u8, image: &crate::anchors::Image<'static>) -
 	LITERALS.set(section.bytes).map_err(|_| "already configured")?;
 	THEMES.set(dir).map_err(|_| "already configured")?;
 	crate::style::refresh();
-	unsafe { crate::hook::detour(base as usize + COMPUTE, compute as *const () as usize, &ORIGINAL) }
+	unsafe { crate::hook::detour(base as usize + COMPUTE, compute as *const () as usize, &ORIGINAL) }?;
+	if let Err(error) = inspector::start() {
+		crate::d3d::log_line(&format!("native inspector: {error}"));
+	}
+	Ok(())
 }

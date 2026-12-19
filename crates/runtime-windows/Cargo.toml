@@ -9,11 +9,13 @@ name = "betterdiscord_windows"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-phoenix-layout = ["dep:sha2"]
+phoenix-layout = ["dep:sha2", "dep:devtools-protocol", "dep:serde_json"]
 native-gpui = ["dep:bd_ui_gpui"]
 native-gpui-tests = ["native-gpui", "dep:gpui"]
 
 [dependencies]
+devtools-protocol = { path = "../devtools-protocol", features = ["server"], optional = true }
+serde_json = { workspace = true, optional = true }
 sha2 = { version = "0.10", optional = true }
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "encoder", "block_encoder", "instr_info"] }
 memchr.workspace = true
