@@ -451,6 +451,9 @@ pub(super) struct Scope {
 	pub name: Option<String>,
 	pub index: Option<u64>,
 	pub parent_id: Option<String>,
+	/// Private identity for unnamed scopes. Never serialized as a selector.
+	pub private_id: Option<u64>,
+	pub anonymous: bool,
 }
 
 impl Scope {
@@ -498,6 +501,7 @@ fn scoped_style(engine: &StyleEngine, path: impl IntoIterator<Item = Scope>, sta
 	let mut names = Vec::new();
 	for scope in path {
 		let mut data = NodeData::new("div");
+		if scope.anonymous { data.attrs.push(("gpui-anonymous".into(), "true".into())); }
 		if let Some(key) = scope.key() { data.attrs.push(("data-id".into(), key)); }
 		if let Some(i) = scope.index {
 			data.attrs.push(("data-index".into(), i.to_string()));
@@ -596,4 +600,13 @@ fn compute(engine: &StyleEngine, id: &str, state: u32) -> Option<RowStyle> {
 	let margins = edges([P::MarginTop, P::MarginRight, P::MarginBottom, P::MarginLeft]);
 	let padding = edges([P::PaddingTop, P::PaddingRight, P::PaddingBottom, P::PaddingLeft]);
 	Some(RowStyle { rgb, margins, padding, corners, hsla: fill.map(hsla).unwrap_or([0.0; 4]), radius, has_fill: fill.is_some(), border })
+}
+
+#[test]
+fn scoped_anonymous_foregrounds() {
+	let mut engine = new_engine();
+	engine.add_sheet(Origin::Theme, "test", "#button { color: red } #button [gpui-anonymous] { color: blue }");
+	let child = |name, anonymous| scoped_style(&engine, [Scope::named(name), Scope { anonymous, ..Default::default() }], 0, None);
+	assert_ne!(child("button", false).get(P::Color), child("button", true).get(P::Color));
+	assert!(child("neighbor", true).get(P::Color).is_none());
 }

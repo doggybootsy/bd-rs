@@ -271,3 +271,30 @@ fn sparse_paint_round_trip() {
 	assert_eq!(fields["border-bottom-right-radius"], "18px");
 	assert_ne!(fields["background-color"], fields["border-color"]);
 }
+
+pub(super) unsafe fn has_color(out: *const u8) -> bool {
+	unsafe { out.add(TEXT).cast::<u32>().read_unaligned() == 1 }
+}
+pub(super) unsafe fn inherit_color(out: *mut u8, words: &[(usize, u32)]) {
+	for &(offset, value) in words {
+		if (TEXT + 4..TEXT + 20).contains(&offset) {
+			unsafe { out.add(offset).cast::<u32>().write_unaligned(value) };
+		}
+	}
+}
+
+#[test]
+fn foreground_only_preserves_the_child_box() {
+	let mut child = [0u8; super::STYLE_SIZE];
+	let patch = [
+		(TEXT + 4, 0.5f32.to_bits()),
+		(WIDTHS, 1),
+		(BACKGROUND, 1),
+		(OPACITY, 1),
+		(SIZE, 1),
+	];
+	unsafe { inherit_color(child.as_mut_ptr(), &patch) };
+	let mut expected = [0u8; super::STYLE_SIZE];
+	expected[TEXT + 4..TEXT + 8].copy_from_slice(&0.5f32.to_ne_bytes());
+	assert_eq!(child, expected);
+}

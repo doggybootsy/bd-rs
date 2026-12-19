@@ -61,6 +61,10 @@ pub fn force_redraw() {
 }
 
 pub fn refresh(rebuild: bool) {
+	refresh_inner(rebuild, || {});
+}
+
+pub(crate) fn refresh_inner(rebuild: bool, between: impl FnOnce()) {
 	let hwnd = MAIN.load(Ordering::Relaxed) as HWND;
 	unsafe {
 		if hwnd.is_null() || IsWindow(hwnd) == 0 {
@@ -77,6 +81,7 @@ pub fn refresh(rebuild: bool) {
 			if owner != GetCurrentProcessId() || rect.right <= 1 || rect.bottom <= 1
 				|| windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) != 0 { return; }
 			SendMessageTimeoutW(hwnd, WM_SIZE, kind, size as isize - 1, SMTO_ABORTIFHUNG, 500, &mut result);
+			between();
 		}
 		SendMessageTimeoutW(hwnd, WM_SIZE, kind, size as isize, SMTO_ABORTIFHUNG, 500, &mut result);
 		InvalidateRect(hwnd, std::ptr::null(), 0);

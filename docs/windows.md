@@ -415,7 +415,32 @@ supply bounds. The inspector arrow selected #inbox #glyph at (1287, 7), 18 by
 18 logical pixels, inside the 24 by 24 button. A scoped magenta rule changed
 that glyph alone. The Friends tab panel took green text, 18px and weight 700.
 Active Now and the title bar round-tripped through pick.done and a fresh tree.
-The new group DM button and its inner scope accepted a background, but the
-glyph remained gray even with yellow computed color. Treat style readback
+Before anonymous foreground support, the group DM glyph stayed gray even
+with yellow computed color. Treat style readback
 as evidence of the style request only. The debug probe exited during graphics
 startup in one run. Live validation used the release runtime.
+
+
+### Anonymous foregrounds and virtual rows
+
+On the verified x64 build, an unnamed child may supply the foreground used
+by an icon. It inherits CSS color through its active scope path. An explicit
+rule such as `#friends-new-gdm [gpui-anonymous] { color: #00ffaa; }` can
+target these children. Only foreground color is applied to anonymous children
+that already paint a foreground. Container layout and background stay separate.
+
+The inspector exposes anonymous hitboxes with placement-dependent keys.
+A moving anonymous target can require picking again. UUID and opaque IDs
+use process-local hashes. View and focus handles are excluded from keys
+because they can differ across layout and paint. The desktop inspector
+requests the captured tree by picked key, falling back to a new snapshot
+when the record is gone.
+
+Phoenix coalesces back-to-back size notifications. During inspection only,
+the runtime waits 55 ms between the temporary one-pixel size notification
+and restoration, then samples the restored layout. This is timing-dependent
+and may cause visible reflow. Wheel events during picking trigger a refresh.
+Friends testing on 2.0.101989 found 66 row targets at the top after refresh.
+The first visible message icon center moved from y=223 to y=196 after
+scrolling, matching the measured boxes. Group DM changed to yellow through
+its parent and mint through the anonymous selector. Clearing CSS restored gray.

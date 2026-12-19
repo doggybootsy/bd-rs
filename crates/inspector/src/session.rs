@@ -454,6 +454,9 @@ impl ENode {
 	fn from(mut n: GpuiNode) -> Shared<ENode> {
 		let kids = std::mem::take(&mut n.children);
 		let mut css = n.identity().to_node();
+		if n.id.last().and_then(|id| id.other.as_deref()) == Some("anonymous") {
+			css.attrs.push(("gpui-anonymous".into(), "true".into()));
+		}
 		css.external = n.key;
 		let mut text = format!("{} {}", css.tag, css.classes.join(" "));
 		if let Some(t) = &n.text {
@@ -994,7 +997,7 @@ impl Session {
 							self.picks.update(|n| *n += 1);
 							self.el_open.update(|o| o.extend(ev.path.iter().map(|&id| (id, true))));
 							self.tab.set(Tab::Elements);
-							self.call("gpui.tree", Value::Null, Pending::Elements);
+							self.call("gpui.tree", json!({"key":ev.id}), Pending::Elements);
 						}
 					}
 					"pick.cancelled" => {

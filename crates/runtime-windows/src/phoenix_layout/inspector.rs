@@ -48,8 +48,25 @@ struct Record {
 	style: Vec<(&'static str, String)>,
 }
 
+pub(super) fn private_key(value: impl std::hash::Hash) -> u64 {
+	HASH.hash_one(value)
+}
+pub(super) fn observing() -> bool {
+	ACTIVE.load(Ordering::Relaxed) && (CAPTURE.load(Ordering::Acquire) || HIGHLIGHT.load(Ordering::Relaxed) != 0)
+}
+pub(super) unsafe fn anonymous(window: usize, scopes: &[Scope], out: *mut u8, addr: usize) {
+	let Some(h) = hit(addr) else { return };
+	// Anonymous targets have no persistent ID. Keep their key local to this placement.
+	let mut path = scopes[..scopes.len() - 1].to_vec();
+	path.push(Scope {
+		private_id: Some(private_key(("anonymous", h.bounds.map(f32::to_bits)))),
+		anonymous: true,
+		..Default::default()
+	});
+	unsafe { observe(window, path_key(window, &path), &path, out, addr) };
+}
 pub(super) fn key(window: usize, path: &[Scope]) -> u64 {
-	if !ACTIVE.load(Ordering::Relaxed) || (!CAPTURE.load(Ordering::Acquire) && HIGHLIGHT.load(Ordering::Relaxed) == 0) {
+	if !observing() {
 		return 0;
 	}
 	path_key(window, path)
@@ -139,7 +156,13 @@ fn tree(records: &BTreeMap<u64, Record>, frame: u64) -> Vec<GpuiWindow> {
 					})
 					.cloned();
 				let index = scope.index.filter(|i| *i < 1_000_000);
-				let other = (name.is_none() && index.is_none()).then(|| "scope".into());
+				let other = (name.is_none() && index.is_none()).then(|| {
+					if scope.anonymous {
+						"anonymous".into()
+					} else {
+						"scope".into()
+					}
+				});
 				id.push(GpuiIdPart { name, index, other });
 				current.children.push(node(k, id));
 				remaining -= 1;
@@ -156,11 +179,23 @@ fn tree(records: &BTreeMap<u64, Record>, frame: u64) -> Vec<GpuiWindow> {
 	windows
 }
 
+fn picked_tree(key: u64) -> Result<Value, String> {
+	let records = RECORDS.lock().map_err(|_| "snapshot unavailable")?;
+	if !records.contains_key(&key) {
+		drop(records);
+		return snapshot();
+	}
+	serde_json::to_value(tree(&records, SEQUENCE.load(Ordering::Relaxed))).map_err(|e| e.to_string())
+}
 fn snapshot() -> Result<Value, String> {
 	let _request = REQUEST.lock().map_err(|_| "inspector busy")?;
 	PENDING.lock().map_err(|_| "snapshot unavailable")?.clear();
-	CAPTURE.store(true, Ordering::Release);
-	crate::cursor::refresh(true);
+	// Phoenix coalesces adjacent size notifications and then reuses virtual rows.
+	// Let the first layout finish. Capture only the restored client size.
+	crate::cursor::refresh_inner(true, || {
+		std::thread::sleep(Duration::from_millis(55));
+		CAPTURE.store(true, Ordering::Release);
+	});
 	std::thread::sleep(Duration::from_millis(220));
 	// A cached frame can contain only the outer language and root scopes.
 	if PENDING.lock().is_ok_and(|r| r.len() < 8) {
@@ -184,6 +219,7 @@ pub(super) fn start() -> std::io::Result<()> {
 		|req, writer, started| {
 			let id = req.params["key"].as_u64().unwrap_or_default();
 			match req.method.as_str() {
+				"gpui.tree" if id != 0 => picked_tree(id),
 				"gpui.tree" => snapshot(),
 				"pick.start" => picker::start(writer),
 				"pick.stop" => {

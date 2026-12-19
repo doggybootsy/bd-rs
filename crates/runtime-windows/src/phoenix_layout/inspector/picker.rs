@@ -8,6 +8,7 @@ use windows_sys::Win32::{
 };
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static BUSY: AtomicBool = AtomicBool::new(false);
+static SCROLLED: AtomicBool = AtomicBool::new(false);
 static DOWN: AtomicBool = AtomicBool::new(false);
 static CLICK: AtomicU64 = AtomicU64::new(0);
 
@@ -47,6 +48,7 @@ unsafe extern "system" fn filter(code: i32, w: usize, l: isize) -> isize {
 		let msg = unsafe { &mut *(l as *mut MSG) };
 		if msg.hwnd as isize == target {
 			match msg.message {
+				WM_MOUSEWHEEL | WM_MOUSEHWHEEL => SCROLLED.store(true, Ordering::Release),
 				WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
 					DOWN.store(true, Ordering::Release);
 					msg.message = WM_NULL;
@@ -118,6 +120,10 @@ pub(super) fn start(writer: &server::Writer) -> Result<Value, String> {
 					let _ = snapshot();
 					picked = at(point);
 					break;
+				}
+				if SCROLLED.swap(false, Ordering::AcqRel) {
+					std::thread::sleep(Duration::from_millis(100));
+					let _ = snapshot();
 				}
 				let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
 				let hover = if unsafe { GetCursorPos(&mut pt) != 0 && WindowFromPoint(pt) == hwnd } {

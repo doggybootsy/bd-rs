@@ -306,6 +306,19 @@ fn decode(raw: &[u8], depth: usize) -> Option<Scope> {
 		return None;
 	}
 	match raw[0] {
+		// View and focus handles can change across layout and paint. Retain their
+		// position as an unnamed scope, not their transient per-pass identity.
+		// UUIDs and opaque anchors can distinguish otherwise identical rows.
+		3 | 9 => {
+			let payload = match raw[0] {
+				3 => &raw[1..17],
+				_ => &raw[1..21],
+			};
+			Some(Scope {
+				private_id: Some(inspector::private_key(&(raw[0], payload))),
+				..Default::default()
+			})
+		}
 		1 => Some(Scope {
 			index: Some(word(raw, 8) as u64),
 			..Default::default()
@@ -327,10 +340,12 @@ fn decode(raw: &[u8], depth: usize) -> Option<Scope> {
 	}
 }
 
-fn request_path(window: usize, id: usize) -> Option<Vec<Scope>> {
+fn request_path(window: usize, id: usize, allow_anonymous: bool) -> Option<(Vec<Scope>, bool)> {
 	let mut leaf = [0; 40];
 	copy_local(id, &mut leaf)?;
-	let own = decode(&leaf, 0)?;
+	// Verified against Option<ElementId> in id_encodings_and_spilled_paths.
+	let anonymous = leaf[0] == u8::MAX && allow_anonymous;
+	let own = if anonymous { None } else { Some(decode(&leaf, 0)?) };
 	let stack = window.checked_add(0x3c60)?;
 	let mut header = [0; 8];
 	copy_local(stack.checked_add(0x500)?, &mut header)?;
@@ -351,13 +366,20 @@ fn request_path(window: usize, id: usize) -> Option<Vec<Scope>> {
 	for item in data.chunks_exact(40) {
 		path.push(decode(item, 0).unwrap_or_default());
 	}
-	(path.last() == Some(&own)).then_some(path)
+	(anonymous || path.last() == own.as_ref()).then_some((path, anonymous))
 }
 
 #[cfg(all(test, feature = "native-gpui-tests"))]
 #[test]
 fn id_encodings_and_spilled_paths() {
 	use gpui::ElementId as Id;
+	let anchor = Id::OpaqueId([37; 20]);
+	let mut raw = [0; 40];
+	copy_local(&raw const anchor as usize, &mut raw).unwrap();
+	assert_eq!(raw[0], 9);
+	assert_eq!(&raw[1..21], &[37; 20]);
+	let none: Option<Id> = None;
+	assert_eq!(unsafe { *(&raw const none).cast::<u8>() }, u8::MAX);
 	let ids = [
 		Id::Name("root".into()),
 		Id::Integer(7),
@@ -371,23 +393,38 @@ fn id_encodings_and_spilled_paths() {
 	let addr = ids.as_ptr() as usize;
 	copy_local(addr, &mut stack[..200]).unwrap();
 	stack[0x500] = 5;
-	let path = request_path(window, addr + 160).unwrap();
+	let path = request_path(window, addr + 160, false).unwrap().0;
 	assert_eq!(
 		path.iter().map(|s| s.key().unwrap()).collect::<Vec<_>>(),
 		["root", "7", "item-9", "3-badge", "a-long-generated-element-label"]
 	);
-	assert!(request_path(window, addr).is_none());
+	assert!(request_path(window, addr, false).is_none());
+	let empty = &raw const none as usize;
+	assert!(request_path(window, empty, false).is_none());
+	let (inherited, anonymous) = request_path(window, empty, true).unwrap();
+	assert!(anonymous);
+	assert_eq!(inherited, path);
 	let long = vec![Id::Integer(42); 37];
 	stack[0x500] = 64;
 	stack[..8].copy_from_slice(&(long.as_ptr() as usize).to_le_bytes());
 	stack[8..16].copy_from_slice(&long.len().to_le_bytes());
-	assert_eq!(request_path(window, long.as_ptr() as usize).unwrap().len(), 37);
+	assert_eq!(request_path(window, long.as_ptr() as usize, false).unwrap().0.len(), 37);
 }
 
 unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize) {
-	let Some(path) = request_path(window, element as usize + 0x3c8) else {
+	let Some((mut path, anonymous)) = request_path(
+		window,
+		element as usize + 0x3c8,
+		unsafe { paint::has_color(out) } || (hitbox != 0 && inspector::observing()),
+	) else {
 		return;
 	};
+	if anonymous {
+		path.push(Scope {
+			anonymous: true,
+			..Default::default()
+		});
+	}
 	let _ = CACHE.try_with(|cell| {
 		let Ok(mut cache) = cell.try_borrow_mut() else { return };
 		let version = VERSION.load(Ordering::Acquire);
@@ -419,6 +456,16 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize)
 			}
 		};
 		let layout = entry.get();
+		if anonymous {
+			// Never copy the container's box, opacity or layout onto anonymous foregrounds.
+			if unsafe { paint::has_color(out) } {
+				unsafe { paint::inherit_color(out, &layout.0) };
+			}
+			if key != 0 && hitbox != 0 {
+				unsafe { inspector::anonymous(window, entry.key(), out, hitbox) };
+			}
+			return;
+		}
 		for &(offset, word) in &layout.0 {
 			if offset + 4 <= STYLE_SIZE {
 				unsafe { out.add(offset).cast::<u32>().write_unaligned(word) };
