@@ -90,7 +90,15 @@ fn new_engine() -> StyleEngine {
 /// Picks up themes added, edited or removed in the themes folder.
 /// Returns whether the set of loaded themes changed.
 pub fn refresh() -> bool {
-	let files = theme_files();
+	#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+	let selection = crate::phoenix_layout::settings::selection();
+	#[cfg(not(all(target_arch = "x86_64", feature = "phoenix-layout")))]
+	let selection: Option<(Vec<(PathBuf, SystemTime)>, bool)> = None;
+	let (files, want_fallback) = selection.unwrap_or_else(|| {
+		let files = theme_files();
+		let fallback = files.is_empty();
+		(files, fallback)
+	});
 	let mut guard = STYLER.lock().unwrap();
 	let styler = guard.get_or_insert_with(|| Styler {
 		engine: new_engine(),
@@ -119,13 +127,13 @@ pub fn refresh() -> bool {
 				changed = true;
 			}
 			None => {
-				let (id, _) = styler.engine.add_sheet(Origin::Theme, &name, &css);
+				let origin = if name == "custom.css" { Origin::Custom } else { Origin::Theme };
+				let (id, _) = styler.engine.add_sheet(origin, &name, &css);
 				styler.sheets.push(Loaded { path, stamp, id, css });
 				changed = true;
 			}
 		}
 	}
-	let want_fallback = styler.sheets.is_empty();
 	match (want_fallback, styler.fallback) {
 		(true, None) => {
 			styler.fallback = Some(styler.engine.add_sheet(Origin::Theme, "nocturne-native (bundled)", BUNDLED).0);
@@ -427,6 +435,24 @@ fn discordplus_separates_panels_from_wallpaper() {
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+static LIVE_CSS: Mutex<String> = Mutex::new(String::new());
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(super) fn settings_sheets() -> Option<[String; 3]> {
+ let guard = STYLER.lock().ok()?;
+ let styler = guard.as_ref()?;
+ let mut theme = String::from(BRIDGE);
+ let mut custom = String::new();
+ for sheet in &styler.sheets {
+  let dest = if sheet.path.file_name()?.to_str()? == "custom.css" { &mut custom } else { &mut theme };
+  dest.push('\n');
+  dest.push_str(&sheet.css);
+ }
+ if styler.fallback.is_some() { theme.push('\n'); theme.push_str(BUNDLED); }
+ Some([theme, custom, LIVE_CSS.lock().ok()?.clone()])
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
 pub(super) fn inspector_css(css: &str) -> Result<(), String> {
 	static SHEET: Mutex<Option<SheetId>> = Mutex::new(None);
 	if css.len() > 256 * 1024 { return Err("Inspector CSS exceeds 256 KiB".into()); }
@@ -435,6 +461,7 @@ pub(super) fn inspector_css(css: &str) -> Result<(), String> {
 	let mut sheet = SHEET.lock().map_err(|_| "inspector unavailable")?;
 	if let Some(id) = sheet.take() { styler.engine.remove_sheet(id); }
 	if !css.is_empty() { *sheet = Some(styler.engine.add_sheet(Origin::Inspector, "Inspector", css).0); }
+	*LIVE_CSS.lock().map_err(|_| "inspector unavailable")? = css.to_owned();
 	styler.cache.clear();
 	crate::phoenix_layout::invalidate();
 	Ok(())
@@ -444,6 +471,12 @@ pub(super) fn inspector_css(css: &str) -> Result<(), String> {
 pub(super) fn layout_css(path: &[Scope]) -> Option<bd_css::ComputedStyle> {
 	let guard = STYLER.try_lock().ok()?;
 	Some(scoped_style(&guard.as_ref()?.engine, path.iter().cloned(), 0, None))
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(super) fn settings_css(path: &[&str], state: u32) -> Option<bd_css::ComputedStyle> {
+ let guard = STYLER.try_lock().ok()?;
+ Some(element_style(&guard.as_ref()?.engine, path.iter().copied(), state, None))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]

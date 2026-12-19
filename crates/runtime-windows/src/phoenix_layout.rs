@@ -17,6 +17,8 @@ const COMPUTE: usize = 0xcf99be0;
 const STYLE_SIZE: usize = 0x278;
 mod inspector;
 mod paint;
+pub(crate) mod settings;
+mod sidebar;
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static VERSION: AtomicUsize = AtomicUsize::new(1);
 static LITERALS: OnceLock<&'static [u8]> = OnceLock::new();
@@ -476,6 +478,16 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize)
 				unsafe { out.add(offset).write(byte) };
 			}
 		}
+		if let Some(name) = entry.key().last().and_then(|s| s.name.as_deref()) {
+			if name != "us-Developer"
+				|| entry
+					.key()
+					.iter()
+					.any(|id| id.name.as_deref() == Some("user-settings-sidebar-scroller"))
+			{
+				settings::observe(name, hitbox, out);
+			}
+		}
 		unsafe { inspector::observe(window, key, entry.key(), out, hitbox) };
 	});
 }
@@ -502,6 +514,7 @@ pub(super) fn install(base: *const u8, image: &crate::anchors::Image<'static>) -
 	}
 	LITERALS.set(section.bytes).map_err(|_| "already configured")?;
 	THEMES.set(dir).map_err(|_| "already configured")?;
+	settings::init();
 	crate::style::refresh();
 	unsafe { crate::hook::detour(base as usize + COMPUTE, compute as *const () as usize, &ORIGINAL) }?;
 	if let Err(error) = inspector::start() {

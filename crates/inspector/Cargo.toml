@@ -30,4 +30,5 @@ eframe = { version = "0.37", default-features = false, features = ["default_font
 ui-build = { path = "../ui-build" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_System_Threading","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi"] }

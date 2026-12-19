@@ -3,6 +3,7 @@
 //! `--features egui --bin bd-inspector-egui`.
 
 mod android;
+mod phoenix_settings;
 mod client;
 mod session;
 #[cfg(test)]
@@ -70,6 +71,10 @@ const APP_ICON_DEFAULT: &[u8] = include_bytes!("../assets/icon.png");
 const APP_ICON_DARK: &[u8] = include_bytes!("../assets/icon-dark.png");
 
 fn main() {
+	#[cfg(windows)]
+	if std::env::args().nth(1).as_deref() == Some("--phoenix-settings") {
+		return phoenix_settings::run();
+	}
 	let discovery = std::env::args()
 		.nth(1)
 		.map(PathBuf::from)

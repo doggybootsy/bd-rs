@@ -1066,7 +1066,11 @@ pub fn install() -> Result<(), String> {
 		loop {
 			std::thread::sleep(std::time::Duration::from_secs(2));
 			check_map_flag();
-			let changed = crate::style::refresh();
+			#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+			let watch = crate::phoenix_layout::settings::watch();
+			#[cfg(not(all(target_arch = "x86_64", feature = "phoenix-layout")))]
+			let watch = true;
+			let changed = watch && crate::style::refresh();
 			crate::cursor::find_window();
 			let n = hook_targets(&reference, false);
 			tick += 1;

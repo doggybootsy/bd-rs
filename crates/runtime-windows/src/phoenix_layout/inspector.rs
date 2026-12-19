@@ -26,7 +26,7 @@ struct Hit {
 	bounds: [f32; 4],
 	mask: [f32; 4],
 }
-fn rect(addr: usize, offset: usize) -> Option<[f32; 4]> {
+pub(super) fn rect(addr: usize, offset: usize) -> Option<[f32; 4]> {
 	let mut bytes = [0; 16];
 	super::copy_local(addr.checked_add(offset)?, &mut bytes)?;
 	let r: [f32; 4] = std::array::from_fn(|i| f32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()));
@@ -213,56 +213,58 @@ pub(super) fn start() -> std::io::Result<()> {
 	let Some(path) = std::env::var_os("BD_NATIVE_INSPECTOR") else {
 		return Ok(());
 	};
-	server::start(
-		std::path::Path::new(&path),
-		json!({"renderer":true}),
-		|req, writer, started| {
-			let id = req.params["key"].as_u64().unwrap_or_default();
-			match req.method.as_str() {
-				"gpui.tree" if id != 0 => picked_tree(id),
-				"gpui.tree" => snapshot(),
-				"pick.start" => picker::start(writer),
-				"pick.stop" => {
-					picker::stop();
-					Ok(Value::Null)
-				}
-				"gpui.at" => {
-					let point = |k: &str| {
-						req.params[k]
-							.as_f64()
-							.filter(|n| n.is_finite())
-							.map(|n| n as f32)
-							.ok_or("expected logical coordinates")
-					};
-					Ok(picker::at([point("x")?, point("y")?]).unwrap_or(Value::Null))
-				}
-				"gpui.style" => {
-					let records = RECORDS.lock().map_err(|_| "snapshot unavailable")?;
-					Ok(match records.get(&id) {
-						Some(r) => json!({"style":r.style}),
-						None => json!({"style":[]}),
-					})
-				}
-				"gpui.highlight" => {
-					if HIGHLIGHT.swap(id, Ordering::Relaxed) != id {
-						crate::cursor::refresh(true);
-					}
-					Ok(Value::Null)
-				}
-				"css.set" => {
-					crate::style::inspector_css(req.params["css"].as_str().ok_or("expected css")?)?;
-					crate::cursor::refresh(true);
-					Ok(Value::Null)
-				}
-				"runtime.info" => Ok(
-					json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"phoenix_build":null,"exe":std::env::current_exe().ok(),"uptime_ms":started.elapsed().as_millis() as u64,"frames":0,"hooks":[{"name":"GPUI styles","ok":true,"detail":"Windows native element scopes"}]}),
-				),
-				"logs.recent" | "views.tree" => Ok(json!([])),
-				"views.highlight" | "logs.subscribe" => Ok(Value::Null),
-				_ => Err(format!("{} is unavailable in this session", req.method)),
+	ensure(std::path::Path::new(&path))
+}
+pub(super) fn ensure(path: &std::path::Path) -> std::io::Result<()> {
+	if ACTIVE.load(Ordering::Acquire) {
+		return Ok(());
+	}
+	server::start(path, json!({"renderer":true}), |req, writer, started| {
+		let id = req.params["key"].as_u64().unwrap_or_default();
+		match req.method.as_str() {
+			"gpui.tree" if id != 0 => picked_tree(id),
+			"gpui.tree" => snapshot(),
+			"pick.start" => picker::start(writer),
+			"pick.stop" => {
+				picker::stop();
+				Ok(Value::Null)
 			}
-		},
-	)?;
+			"gpui.at" => {
+				let point = |k: &str| {
+					req.params[k]
+						.as_f64()
+						.filter(|n| n.is_finite())
+						.map(|n| n as f32)
+						.ok_or("expected logical coordinates")
+				};
+				Ok(picker::at([point("x")?, point("y")?]).unwrap_or(Value::Null))
+			}
+			"gpui.style" => {
+				let records = RECORDS.lock().map_err(|_| "snapshot unavailable")?;
+				Ok(match records.get(&id) {
+					Some(r) => json!({"style":r.style}),
+					None => json!({"style":[]}),
+				})
+			}
+			"gpui.highlight" => {
+				if HIGHLIGHT.swap(id, Ordering::Relaxed) != id {
+					crate::cursor::refresh(true);
+				}
+				Ok(Value::Null)
+			}
+			"css.set" => {
+				crate::style::inspector_css(req.params["css"].as_str().ok_or("expected css")?)?;
+				crate::cursor::refresh(true);
+				Ok(Value::Null)
+			}
+			"runtime.info" => Ok(
+				json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"phoenix_build":null,"exe":std::env::current_exe().ok(),"uptime_ms":started.elapsed().as_millis() as u64,"frames":0,"hooks":[{"name":"GPUI styles","ok":true,"detail":"Windows native element scopes"}]}),
+			),
+			"logs.recent" | "views.tree" => Ok(json!([])),
+			"views.highlight" | "logs.subscribe" => Ok(Value::Null),
+			_ => Err(format!("{} is unavailable in this session", req.method)),
+		}
+	})?;
 	ACTIVE.store(true, Ordering::Release);
 	Ok(())
 }

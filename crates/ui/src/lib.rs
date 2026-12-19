@@ -118,7 +118,7 @@ pub struct Ui {
 	/// elements whose `:hover`/`:active`/`:focus` changed since the last frame
 	state_changed: Vec<NodeId>,
 	/// stylesheets set by name (`set_stylesheet`), to replace them later
-	named_sheets: std::collections::HashMap<String, bd_css::SheetId>,
+	named_sheets: std::collections::HashMap<(Origin, String), bd_css::SheetId>,
 }
 
 /// Dragging a scrollbar thumb: which bar, and where in the thumb it was grabbed.
@@ -184,14 +184,20 @@ impl Ui {
 	/// Add or replace the stylesheet called `name` (e.g. values a backend
 	/// keeps up to date, like `--titlebar-inset-left`). Lowest origin.
 	pub fn set_stylesheet(&mut self, name: &str, css: &str) -> Vec<bd_css::CssError> {
-		self.dirty.style = true;
-		if let Some(&id) = self.named_sheets.get(name)
+		self.set_stylesheet_at(Origin::Base, name, css)
+ }
+
+ /// Replace a live sheet while preserving its cascade origin and order.
+ pub fn set_stylesheet_at(&mut self, origin: Origin, name: &str, css: &str) -> Vec<bd_css::CssError> {
+  let key = (origin, name.to_owned());
+  self.dirty.style = true;
+  if let Some(&id) = self.named_sheets.get(&key)
 			&& let Some(errs) = self.engine.replace_sheet(id, css)
 		{
 			return errs;
 		}
-		let (id, errs) = self.engine.add_sheet(Origin::Base, name, css);
-		self.named_sheets.insert(name.to_owned(), id);
+		let (id, errs) = self.engine.add_sheet(origin, name, css);
+		self.named_sheets.insert(key, id);
 		errs
 	}
 

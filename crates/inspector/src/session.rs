@@ -1587,6 +1587,14 @@ impl Session {
 /// SVG icons, written once to a temp folder (the backend loads SVGs by path).
 pub fn icon(name: &str) -> String {
 	const ICONS: &[(&str, &str)] = &[
+		("palette", include_str!("../assets/icons/palette.svg")),
+		("pencil", include_str!("../assets/icons/pencil.svg")),
+		("gear", include_str!("../assets/icons/gear.svg")),
+		("store", include_str!("../assets/icons/store.svg")),
+		("folder", include_str!("../assets/icons/folder.svg")),
+		("grid", include_str!("../assets/icons/grid.svg")),
+		("rows", include_str!("../assets/icons/rows.svg")),
+		("search", include_str!("../assets/icons/search.svg")),
 		("pick", include_str!("../assets/icons/pick.svg")),
 		("refresh", include_str!("../assets/icons/refresh.svg")),
 		("clear", include_str!("../assets/icons/clear.svg")),

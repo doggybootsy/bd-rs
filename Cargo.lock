@@ -3375,6 +3375,7 @@ dependencies = [
  "css",
  "devtools-protocol",
  "eframe",
+ "raw-window-handle",
  "serde_json",
  "ui",
  "ui-build",
