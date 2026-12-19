@@ -1,6 +1,11 @@
 use super::{ComputedStyle, Length, P, Value};
 use bd_css::values::Color;
 
+use std::mem::offset_of;
+const TEXT: usize = offset_of!(gpui::Style, text.color);
+const SIZE: usize = offset_of!(gpui::Style, text.font_size);
+const WEIGHT: usize = offset_of!(gpui::Style, text.font_weight);
+const _: () = assert!(std::mem::size_of::<gpui::Style>() == super::STYLE_SIZE);
 const BACKGROUND: usize = 0x170;
 const BORDER: usize = 0x240;
 const OPACITY: usize = 0x138;
@@ -22,6 +27,28 @@ fn fill(words: &mut Vec<(usize, u32)>, hsla: [f32; 4]) {
 }
 
 pub(super) fn compile(css: &ComputedStyle, words: &mut Vec<(usize, u32)>) {
+	if let Some(c) = color(css, P::Color) {
+		words.push((TEXT, 1));
+		words.extend(c.into_iter().enumerate().map(|(i, v)| (TEXT + 4 + i * 4, v.to_bits())));
+	}
+	if let Some(Value::Number(w)) = css.get(P::FontWeight)
+		&& (1.0..=1000.).contains(w)
+	{
+		words.extend([(WEIGHT, 1), (WEIGHT + 4, w.to_bits())]);
+	}
+	if let Some(Value::Length(l)) = css.get(P::FontSize) {
+		let size = match l {
+			Length::Px(v) => Some((0, *v)),
+			Length::Rem(v) => Some((1, *v)),
+			_ => None,
+		};
+		if let Some((unit, v)) = size
+			&& v.is_finite()
+			&& v >= 0.
+		{
+			words.extend([(SIZE, unit), (SIZE + 4, v.to_bits())]);
+		}
+	}
 	if let Some(c) = color(css, P::BackgroundColor) {
 		fill(words, c);
 	}
@@ -92,6 +119,18 @@ pub(super) unsafe fn describe(out: *const u8) -> Vec<(&'static str, String)> {
 			number(offset + 12)
 		)
 	};
+	if word(TEXT) == 1 {
+		style.push(("color", hsla(TEXT + 4)));
+	}
+	if word(WEIGHT) == 1 {
+		style.push(("font-weight", number(WEIGHT + 4).to_string()));
+	}
+	if word(SIZE) < 2 {
+		style.push((
+			"font-size",
+			format!("{}{}", number(SIZE + 4), if word(SIZE) == 0 { "px" } else { "rem" }),
+		));
+	}
 	if word(BACKGROUND + 4) < 2 && word(BACKGROUND) == 0 {
 		style.push(("background-color", hsla(BACKGROUND + 8)));
 	}
@@ -216,7 +255,7 @@ fn sparse_paint_round_trip() {
 	engine.add_sheet(
 		bd_css::Origin::Inspector,
 		"test",
-		"div { background-color: #145040; border: 3px solid #ffbd45; border-radius: 18px; opacity: .85; }",
+		"div { color: #ff00ff; font-weight:bold; font-size:18px; background-color: #145040; border: 3px solid #ffbd45; border-radius: 18px; opacity: .85; }",
 	);
 	compile(&engine.compute(tree.node(index), None), &mut words);
 	let mut bytes = [0u8; super::STYLE_SIZE];
@@ -224,6 +263,9 @@ fn sparse_paint_round_trip() {
 		bytes[offset..offset + 4].copy_from_slice(&word.to_ne_bytes());
 	}
 	let fields: std::collections::HashMap<_, _> = unsafe { describe(bytes.as_ptr()) }.into_iter().collect();
+	assert_eq!(fields["color"], "hsla(300.0, 100.0%, 50.0%, 1.000)");
+	assert_eq!(fields["font-weight"], "700");
+	assert_eq!(fields["font-size"], "18px");
 	assert_eq!(fields["opacity"], "0.85");
 	assert_eq!(fields["border-left-width"], "3px");
 	assert_eq!(fields["border-bottom-right-radius"], "18px");

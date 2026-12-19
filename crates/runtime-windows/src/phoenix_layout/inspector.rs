@@ -1,4 +1,5 @@
 use super::{Scope, paint};
+mod picker;
 use devtools_protocol::{GpuiIdPart, GpuiNode, GpuiWindow, server};
 use serde_json::{Value, json};
 use std::{
@@ -20,7 +21,28 @@ static RECORDS: LazyLock<Mutex<BTreeMap<u64, Record>>> = LazyLock::new(Default::
 static PENDING: LazyLock<Mutex<BTreeMap<u64, Record>>> = LazyLock::new(Default::default);
 static REQUEST: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+	bounds: [f32; 4],
+	mask: [f32; 4],
+}
+fn rect(addr: usize, offset: usize) -> Option<[f32; 4]> {
+	let mut bytes = [0; 16];
+	super::copy_local(addr.checked_add(offset)?, &mut bytes)?;
+	let r: [f32; 4] = std::array::from_fn(|i| f32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()));
+	(r.iter().all(|v| v.is_finite() && v.abs() < 100000.) && r[2] >= 0.5 && r[3] >= 0.5).then_some(r)
+}
+fn hit(addr: usize) -> Option<Hit> {
+	if addr == 0 {
+		return None;
+	}
+	Some(Hit {
+		bounds: rect(addr, std::mem::offset_of!(gpui::Hitbox, bounds))?,
+		mask: rect(addr, std::mem::offset_of!(gpui::Hitbox, content_mask))?,
+	})
+}
 struct Record {
+	hit: Option<Hit>,
 	window: usize,
 	path: Vec<Scope>,
 	style: Vec<(&'static str, String)>,
@@ -36,7 +58,7 @@ fn path_key(window: usize, path: &[Scope]) -> u64 {
 	(HASH.hash_one((window, path)) & ((1 << 53) - 1)).max(1)
 }
 
-pub(super) unsafe fn observe(window: usize, key: u64, path: &[Scope], out: *mut u8) {
+pub(super) unsafe fn observe(window: usize, key: u64, path: &[Scope], out: *mut u8, hitbox: usize) {
 	if key == 0 {
 		return;
 	}
@@ -45,11 +67,16 @@ pub(super) unsafe fn observe(window: usize, key: u64, path: &[Scope], out: *mut 
 		&& let Ok(mut records) = PENDING.try_lock()
 		&& records.len() < 2048
 	{
-		records.entry(key).or_insert_with(|| Record {
+		let record = records.entry(key).or_insert_with(|| Record {
+			hit: None,
 			window,
 			path: path.to_vec(),
 			style: unsafe { paint::describe(out) },
 		});
+		if let Some(h) = hit(hitbox) {
+			record.hit = Some(h);
+			record.style = unsafe { paint::describe(out) };
+		}
 	}
 	if HIGHLIGHT.load(Ordering::Relaxed) == key {
 		unsafe { paint::highlight(out) };
@@ -121,6 +148,7 @@ fn tree(records: &BTreeMap<u64, Record>, frame: u64) -> Vec<GpuiWindow> {
 			});
 			current = &mut current.children[pos];
 		}
+		current.bounds = record.hit.map(|h| h.bounds);
 	}
 	for window in &mut windows {
 		window.build_us = start.elapsed().as_micros() as u64;
@@ -153,10 +181,25 @@ pub(super) fn start() -> std::io::Result<()> {
 	server::start(
 		std::path::Path::new(&path),
 		json!({"renderer":true}),
-		|req, _, started| {
+		|req, writer, started| {
 			let id = req.params["key"].as_u64().unwrap_or_default();
 			match req.method.as_str() {
 				"gpui.tree" => snapshot(),
+				"pick.start" => picker::start(writer),
+				"pick.stop" => {
+					picker::stop();
+					Ok(Value::Null)
+				}
+				"gpui.at" => {
+					let point = |k: &str| {
+						req.params[k]
+							.as_f64()
+							.filter(|n| n.is_finite())
+							.map(|n| n as f32)
+							.ok_or("expected logical coordinates")
+					};
+					Ok(picker::at([point("x")?, point("y")?]).unwrap_or(Value::Null))
+				}
 				"gpui.style" => {
 					let records = RECORDS.lock().map_err(|_| "snapshot unavailable")?;
 					Ok(match records.get(&id) {
@@ -203,6 +246,7 @@ fn shared_scopes_and_dynamic_ids() {
 			path_key(1, &path),
 			Record {
 				window: 1,
+				hit: None,
 				path,
 				style: vec![],
 			},

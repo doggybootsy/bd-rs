@@ -125,6 +125,12 @@ fn dir() -> PathBuf {
 
 #[test]
 fn switching_targets() {
+	fn open_targets(ui: &mut Ui) {
+		if ui.query(".target").unwrap().is_empty() {
+			click(ui, ".connection", 0);
+			run_until(ui, "target menu", |ui| !ui.query(".target").unwrap().is_empty());
+		}
+	}
 	let d = dir();
 	let desktop = server(&d.join("inspector.json"));
 	let ios = server(&d.join("inspector-ios.json"));
@@ -141,17 +147,19 @@ fn switching_targets() {
 	let mut ui = Ui::new(El::component::<ui::App>(ui::App::props().discovery(d.join("inspector.json")).build()));
 	ui.set_viewport(1200.0, 760.0);
 	run_until(&mut ui, "desktop hello", |_| hellos(&desktop) == 1);
-	// running: desktop and iOS (both name this pid), not Android
-	run_until(&mut ui, "running dots", |ui| ui.query(".live.on").unwrap().len() == 2);
-	assert_eq!(ui.text(ui.query(".target.active").unwrap()[0]), "Desktop");
-
 	// pick on desktop, then switch to iOS
 	click(&mut ui, ".tabstrip > *", 0);
 	run_until(&mut ui, "pick.start", |_| {
 		desktop.lock().unwrap().conns[0].0.iter().any(|m| m == "pick.start")
 	});
+	open_targets(&mut ui);
+	// running: desktop and iOS (both name this pid), not Android
+	run_until(&mut ui, "running dots", |ui| ui.query(".live.on").unwrap().len() == 2);
+	assert_eq!(ui.text(ui.query(".target.active").unwrap()[0]), "Desktop");
+
 	click(&mut ui, ".target", 1);
 	run_until(&mut ui, "ios hello", |_| hellos(&ios) == 1);
+	open_targets(&mut ui);
 	assert_eq!(ui.text(ui.query(".target.active").unwrap()[0]), "iOS");
 	// the desktop connection is let go (and its pick ended)
 	run_until(&mut ui, "desktop closed", |_| open(&desktop) == 0);
@@ -169,11 +177,13 @@ fn switching_targets() {
 	assert!(ui.query(".dot.on").unwrap().len() == 1);
 
 	// Android: nothing running; not connected, keeps trying
+	open_targets(&mut ui);
 	click(&mut ui, ".target", 2);
 	run_until(&mut ui, "ios closed", |_| open(&ios) == 0);
 	run_until(&mut ui, "dot off", |ui| ui.query(".dot.on").unwrap().is_empty());
 
 	// and back to desktop
+	open_targets(&mut ui);
 	click(&mut ui, ".target", 0);
 	run_until(&mut ui, "desktop again", |_| hellos(&desktop) == 2);
 	let _ = std::fs::remove_dir_all(&d);

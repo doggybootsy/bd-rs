@@ -35,7 +35,7 @@
 </script>
 
 <div class="app">
-	<div class="tabstrip" window-control="drag">
+	<div class="tabstrip">
 		{#if session.renderer.get()}
 			<IconButton icon={icon("pick")} active={session.picking.get()} onclick={move |_| session.toggle_pick()} />
 			<div class="sep"></div>
@@ -43,7 +43,7 @@
 		{#each TABS.into_iter().filter(|(t, _)| session.renderer.get() || !matches!(t, Tab::Elements | Tab::Css)) as (t, name) (name)}
 			<text class="tab" class:active={session.tab.get() == t} onclick={move |_| session.set_tab(t)}>{name}</text>
 		{/each}
-		<div class="spacer"></div>
+		<div class="spacer" window-control="drag"></div>
 		<!-- <div class="targets">
 			{#each TARGETS.into_iter().enumerate() as (n, (t, name)) (name)}
 				<div class="target" class:active={session.target.get() == t} onclick={move |_| session.set_target(t)}>

@@ -397,8 +397,9 @@ Keys are local to the process. There is no text capture, pointer picking or meas
 geometry here. A 0 × 0 diagram can mean that bounds are unavailable.
 
 The adapter applies solid backgrounds, a single border color (top color), per-edge
-widths, corner radii and opacity to GPUI styles before rendering. Text, icons and
-background images still need other rendering paths. Inspector CSS is temporary.
+widths, corner radii and opacity to GPUI styles before rendering. GPUI text color, font size (px and rem) and numeric
+font weight use the pinned GPUI Style text refinement. Icons that use this
+foreground follow color. Independent artwork and background images use other paths. Inspector CSS is temporary.
 Clear the editor and highlight before disconnecting to remove overrides immediately.
 
 Live check on isolated Phoenix 2.0.101989 with ClearVision, Friends view, 2026-12-19.
@@ -406,3 +407,15 @@ The release build reported 471 nodes including the root. A scoped friends-list r
 returned the expected green fill, gold 3px border, 18px corners, 0.85 opacity and
 12px left padding. Clearing the rule restored the 0px border. The desktop Elements
 panel displayed native fields for frame-drag. Other views remain unverified.
+
+
+Picker follow-up on the same release build of Phoenix. The internal style call
+receives the optional hitbox before element state. Only paint calls with a hitbox
+supply bounds. The inspector arrow selected #inbox #glyph at (1287, 7), 18 by
+18 logical pixels, inside the 24 by 24 button. A scoped magenta rule changed
+that glyph alone. The Friends tab panel took green text, 18px and weight 700.
+Active Now and the title bar round-tripped through pick.done and a fresh tree.
+The new group DM button and its inner scope accepted a background, but the
+glyph remained gray even with yellow computed color. Treat style readback
+as evidence of the style request only. The debug probe exited during graphics
+startup in one run. Live validation used the release runtime.

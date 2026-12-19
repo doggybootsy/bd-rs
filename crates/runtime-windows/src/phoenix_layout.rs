@@ -252,7 +252,7 @@ unsafe extern "system" fn compute(
 	let original: Compute = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
 	let result = unsafe { original(out, element, a, b, window, app) };
 	if result == out && !out.is_null() && !element.is_null() {
-		let _ = std::panic::catch_unwind(|| unsafe { refine(out, element, window) });
+		let _ = std::panic::catch_unwind(|| unsafe { refine(out, element, window, a) });
 	}
 	result
 }
@@ -384,7 +384,7 @@ fn id_encodings_and_spilled_paths() {
 	assert_eq!(request_path(window, long.as_ptr() as usize).unwrap().len(), 37);
 }
 
-unsafe fn refine(out: *mut u8, element: *const u8, window: usize) {
+unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize) {
 	let Some(path) = request_path(window, element as usize + 0x3c8) else {
 		return;
 	};
@@ -429,7 +429,7 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize) {
 				unsafe { out.add(offset).write(byte) };
 			}
 		}
-		unsafe { inspector::observe(window, key, entry.key(), out) };
+		unsafe { inspector::observe(window, key, entry.key(), out, hitbox) };
 	});
 }
 

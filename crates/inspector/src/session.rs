@@ -990,6 +990,7 @@ impl Session {
 						self.hover.set(None);
 						if let Ok(ev) = serde_json::from_value::<PickEvent>(data) {
 							self.el_selected.set(Some(ev.id));
+							self.ask_native_style();
 							self.picks.update(|n| *n += 1);
 							self.el_open.update(|o| o.extend(ev.path.iter().map(|&id| (id, true))));
 							self.tab.set(Tab::Elements);
@@ -1326,7 +1327,7 @@ pub struct Details {
 	/// GPUI: views, components, id path, groups, key
 	pub gpui: Vec<(String, String)>,
 	/// x, y, width, height in window points
-	pub frame: [f64; 4],
+	pub frame: Option<[f64; 4]>,
 }
 
 fn find_el(n: &Shared<ENode>, id: u64) -> Option<Shared<ENode>> {
@@ -1487,7 +1488,7 @@ impl Session {
 			selector: None,
 			css: vec![],
 			gpui: vec![],
-			frame: n.frame,
+			frame: n.data.bounds.map(|b| b.map(f64::from)),
 		};
 		if let Some(&i) = style.index.get(&id) {
 			d.selector = Some(bd_css::query::unique_selector(&style.tree, i));
@@ -1545,7 +1546,7 @@ impl Session {
 			("element types".into(), list(&g.elements)),
 			("id path".into(), if id_path.is_empty() { "—".into() } else { id_path.join(" / ") }),
 			("groups".into(), list(&g.groups)),
-			("bounds".into(), frame(&n.frame)),
+			("bounds".into(), n.data.bounds.map(|_| frame(&n.frame)).unwrap_or_else(|| "Unavailable".into())),
 			("reused".into(), if g.reused { "yes (cached view)".into() } else { "no".into() }),
 			("children".into(), n.children.len().to_string()),
 			("key".into(), format!("{:#x}", g.key)),

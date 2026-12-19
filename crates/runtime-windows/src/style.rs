@@ -472,7 +472,7 @@ impl Scope {
 #[test]
 fn scoped_dynamic_selectors() {
 	let mut engine = new_engine();
-	engine.add_sheet(Origin::Theme, "scope", "#left > #item[data-index='9'] [data-id='3-badge'] { padding-left: 17px; }");
+	engine.add_sheet(Origin::Theme, "scope", "#left > #item[data-index='9'][gpui-index='9'] [data-id='3-badge'][gpui-path='left/item/badge'] { padding-left: 17px; }");
 	let mut path = vec![Scope::named("left"), Scope { index: Some(9), ..Scope::named("item") }, Scope::default(),
 		Scope { parent_id: Some("3".into()), ..Scope::named("badge") }];
 	let matches = |p: &[Scope]| scoped_style(&engine, p.iter().cloned(), 0, None).get(P::PaddingLeft).is_some();
@@ -495,10 +495,18 @@ fn scoped_style(engine: &StyleEngine, path: impl IntoIterator<Item = Scope>, sta
 	root_data.classes = vec!["theme-dark".into()];
 	let root = tree.add(None, root_data);
 	let mut leaf = root;
+	let mut names = Vec::new();
 	for scope in path {
 		let mut data = NodeData::new("div");
 		if let Some(key) = scope.key() { data.attrs.push(("data-id".into(), key)); }
-		if let Some(i) = scope.index { data.attrs.push(("data-index".into(), i.to_string())); }
+		if let Some(i) = scope.index {
+			data.attrs.push(("data-index".into(), i.to_string()));
+			data.attrs.push(("gpui-index".into(), i.to_string()));
+		}
+		if let Some(name) = &scope.name && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':')) {
+			names.push(name.clone());
+		}
+		if !names.is_empty() { data.attrs.push(("gpui-path".into(), names.join("/"))); }
 		if let Some(parent) = scope.parent_id { data.attrs.push(("data-parent-id".into(), parent)); }
 		data.id = scope.name;
 		leaf = tree.add(Some(leaf), data);

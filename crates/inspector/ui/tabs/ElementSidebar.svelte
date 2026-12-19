@@ -25,7 +25,11 @@
 
 				<text class="section">Layout</text>
 				{#if let Some(st) = &styles}
-					<BoxModel frame={details.frame} edges={st.box_edges()} />
+					{#if let Some(frame) = details.frame}
+						<BoxModel {frame} edges={st.box_edges()} />
+					{:else}
+						<text class="empty">No measured bounds for this scope.</text>
+					{/if}
 					<text class="section">Styles</text>
 					<StylesPane styles={st.clone()} computed={true} />
 				{/if}
@@ -43,7 +47,11 @@
 			{:else}
 				<text class="section">Box model</text>
 				{#if let Some(st) = &styles}
-					<BoxModel frame={details.frame} edges={st.box_edges()} />
+					{#if let Some(frame) = details.frame}
+						<BoxModel {frame} edges={st.box_edges()} />
+					{:else}
+						<text class="empty">No measured bounds for this scope.</text>
+					{/if}
 				{/if}
 			{/if}
 		{:else}

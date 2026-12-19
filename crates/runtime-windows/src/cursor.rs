@@ -100,3 +100,8 @@ pub fn force_full_redraw() {
 		SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w, h, flags);
 	}
 }
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(crate) fn main_window() -> HWND {
+	MAIN.load(Ordering::Relaxed) as HWND
+}
