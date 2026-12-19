@@ -23,11 +23,16 @@ fn probe() -> std::io::Result<()> {
 		let list: Vec<String> = found.iter().map(|rva| format!("{:p}", base.wrapping_add(*rva as usize))).collect();
 		writeln!(log, "{anchor:?}: {} function(s) {}", found.len(), list.join(" "))?;
 	}
+	#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+	match crate::phoenix_layout::install(base, &image) {
+		Ok(()) => writeln!(log, "Native layout enabled")?,
+		Err(e) => writeln!(log, "Native layout skipped: {e}")?,
+	}
 	match crate::d3d::install() {
 		Ok(()) => writeln!(log, "D3D11 sniffer installed (pass-through); buffers go to d3d-sniff.log")?,
 		Err(e) => writeln!(log, "D3D11 sniffer failed: {e}")?,
 	}
-	writeln!(log, "done in {} ms; no Phoenix function was hooked", started.elapsed().as_millis())
+	writeln!(log, "done in {} ms", started.elapsed().as_millis())
 }
 
 #[unsafe(no_mangle)]

@@ -27,6 +27,10 @@ struct Seen {
 /// A fake runtime: answers everything with an empty result; writes its
 /// discovery file.
 fn server(discovery: &Path) -> Arc<Mutex<Seen>> {
+	server_with_views(discovery, None)
+}
+
+fn server_with_views(discovery: &Path, views: Option<Value>) -> Arc<Mutex<Seen>> {
 	let l = TcpListener::bind("127.0.0.1:0").unwrap();
 	let port = l.local_addr().unwrap().port();
 	let d = json!({ "port": port, "token": "t", "pid": std::process::id(), "protocol": devtools_protocol::PROTOCOL_VERSION });
@@ -42,6 +46,7 @@ fn server(discovery: &Path) -> Arc<Mutex<Seen>> {
 				s.conns.len() - 1
 			};
 			let s = s.clone();
+			let views = views.clone();
 			std::thread::spawn(move || {
 				let mut w = c.try_clone().unwrap();
 				for line in BufReader::new(c).lines() {
@@ -49,7 +54,8 @@ fn server(discovery: &Path) -> Arc<Mutex<Seen>> {
 					let r: Value = serde_json::from_str(&line).unwrap();
 					let m = r["method"].as_str().unwrap().to_owned();
 					let result = match m.as_str() {
-						"hello" => json!({ "protocol": devtools_protocol::PROTOCOL_VERSION, "pid": 1 }),
+						"hello" => json!({ "protocol": devtools_protocol::PROTOCOL_VERSION, "pid": 1, "renderer": views.is_none() }),
+						"views.tree" if views.is_some() => views.clone().unwrap(),
 						"gpui.tree" | "views.tree" | "logs.recent" => json!([]),
 						_ => Value::Null,
 					};
@@ -61,6 +67,32 @@ fn server(discovery: &Path) -> Arc<Mutex<Seen>> {
 		}
 	});
 	seen
+}
+
+#[test]
+fn windows_accessibility_views() {
+	let profile = std::env::temp_dir().join(format!("bd-inspector-views-{}", std::process::id()));
+	std::fs::create_dir_all(&profile).unwrap();
+	let discovery = profile.join("inspector.json");
+	let panel = json!({
+		"id": (1u64 << 63) + 1, "class": "user-panels", "identifier": "user-panels",
+		"frame": [8, 808, 354, 58], "hidden": false, "flipped": false, "children": []
+	});
+	let views = json!([{
+		"id": 1, "title": "Phoenix", "frame": [0, 0, 1473, 874], "key": true,
+		"root": {
+			"id": 1u64 << 63, "class": "Accessibility layout", "frame": [0, 0, 1473, 874],
+			"hidden": false, "flipped": false, "children": [panel]
+		}
+	}]);
+	let seen = server_with_views(&discovery, Some(views));
+	let mut ui = Ui::new(El::component::<ui::App>(ui::App::props().discovery(discovery.clone()).build()));
+	ui.set_viewport(1200.0, 760.0);
+	run_until(&mut ui, "Windows panel", |ui| ui.query(".ident").unwrap().iter().any(|id| ui.text(*id) == "#user-panels"));
+	click(&mut ui, ".row", 1);
+	run_until(&mut ui, "panel frame", |ui| ui.query(".side").unwrap().iter().any(|id| ui.text(*id).contains("354")));
+	assert!(!seen.lock().unwrap().conns[0].0.iter().any(|method| method.starts_with("gpui.")));
+	std::fs::remove_file(discovery).unwrap();
 }
 
 fn run_until(ui: &mut Ui, what: &str, mut f: impl FnMut(&mut Ui) -> bool) {

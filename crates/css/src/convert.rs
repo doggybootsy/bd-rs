@@ -47,6 +47,10 @@ pub fn convert(source: &str, name: &str) -> Converted {
 
 /// `radius` (px) rounds the sidebar, members list and chat panels.
 pub fn convert_with(source: &str, name: &str, radius: Option<f32>) -> Converted {
+	convert_theme(source, name, radius, false)
+}
+
+pub fn convert_theme(source: &str, name: &str, radius: Option<f32>, panels: bool) -> Converted {
 	let mut out = Converted::default();
 	let mut vars = cascade_root(source);
 	add_known_theme_vars(&mut vars);
@@ -93,7 +97,7 @@ pub fn convert_with(source: &str, name: &str, radius: Option<f32>) -> Converted 
 
 	let mut css = String::new();
 	let _ = writeln!(css, "/**\n * @name {name} (native)\n * @description Converted by `bd theme-convert` from the web theme {name}.");
-	let _ = writeln!(css, " * Only its palette carries over; rules aimed at Discord's DOM, images and glass effects do not.\n */\n");
+	let _ = writeln!(css, " * Rules aimed at Discord's DOM, images and glass effects do not carry over.\n */\n");
 
 	let mut used = Vec::new();
 	let mut group = |css: &mut String, picked: &Option<(String, Rgba)>, fallbacks: &[&Option<(String, Rgba)>], selectors: &str, base: Rgba, role: &str| {
@@ -159,6 +163,41 @@ pub fn convert_with(source: &str, name: &str, radius: Option<f32>) -> Converted 
 			used.push(format!("{role}: {from}"));
 		}
 		let _ = writeln!(css, "\t{id} {{\n\t\tcolor: {};\n\t}}\n", hex(flat(*c, chat)));
+	}
+	if panels {
+		if let Some((_, body)) = primary.as_ref().or(secondary.as_ref()) {
+			let side = secondary.as_ref().or(tertiary.as_ref()).map_or(*body, |entry| entry.1);
+			let frame = tertiary.as_ref().map_or(side, |entry| entry.1);
+			let setting = |names: &[&str], suffix: &str| names.iter().find_map(|name| {
+				let raw = vars.get(*name)?.trim();
+				let value = if raw == "0" { raw } else { raw.strip_suffix(suffix)? };
+				value.parse::<f32>().ok().filter(|number| number.is_finite() && *number >= 0.0)
+			});
+			let gap = setting(&["--panel-gap", "--dplus-spacing-ui"], "px").unwrap_or_default().round();
+			let outer = setting(&["--app-padding", "--dplus-spacing-app"], "px").unwrap_or(gap).round();
+			let padding = setting(&["--panel-padding"], "px").unwrap_or_default();
+			let corner = radius.or_else(|| setting(&["--panel-radius", "--dplus-radius-ui"], "px")).unwrap_or_default();
+			let alpha = setting(&["--panel-opacity", "--dplus-background-color-alpha"], "").filter(|value| *value <= 1.0);
+			let before = (gap / 2.0).floor();
+			let after = gap - before;
+			css.push_str("\t#root, #sidebar-nav, #members-list, #chat-messages-section { background-color: rgba(0,0,0,0); }\n");
+			for (id, color, margins) in [
+				("titlebar", frame, [before, outer, before, outer]),
+				("server-rail", frame, [after, before, gap, outer]),
+				("sidebar-panel", side, [after, before, gap, after]),
+				("channel-header", frame, [after, outer, 0.0, after]),
+				("chat-panel", *body, [0.0, before, gap, after]),
+				("members-panel", side, [0.0, outer, outer, after]),
+			] {
+				let [red, green, blue] = [color.r, color.g, color.b].map(|value| (value * 255.0).round() as u8);
+				let margin = margins.map(|value| format!("{value}px")).join(" ");
+				let opacity = alpha.unwrap_or(color.a);
+				let _ = writeln!(css, "\t#{id} {{ background-color: rgba({red}, {green}, {blue}, {opacity}); border-radius: {corner}px; margin: {margin}; padding: {padding}px; }}");
+			}
+			used.push(format!("wallpaper panels: gap {gap}px, outer {outer}px, padding {padding}px, radius {corner}px; supply a local background image"));
+		} else {
+			used.push("panels skipped: no primary or secondary colour".into());
+		}
 	}
 	css.push_str("}\n");
 

@@ -40,6 +40,9 @@ struct Args {
 	/// Identify the Phoenix accessibility control under the pointer and its ancestors.
 	#[arg(long, conflicts_with_all = ["launch", "prepare", "profile", "inspector", "frame_theme"])]
 	pick_control: bool,
+	/// Report structural control geometry and known theme IDs without reading labels.
+	#[arg(long, requires = "pid", conflicts_with_all = ["launch", "start", "prepare", "profile", "inspector", "frame_theme", "pick_control", "runtime", "probe"])]
+	layout_controls: bool,
 	/// Load the BD runtime (themes restyle Phoenix's channel rows) into Phoenix once its window is up.
 	#[arg(long, conflicts_with_all = ["prepare", "frame_theme", "pick_control", "probe"])]
 	runtime: bool,
@@ -50,6 +53,10 @@ struct Args {
 
 pub fn run() -> Result<ExitCode> {
 	let args = Args::parse();
+	if args.layout_controls {
+		super::controls::layout_controls(args.pid.context("--layout-controls requires --pid")?)?;
+		return Ok(ExitCode::SUCCESS);
+	}
 	if args.pick_control {
 		super::controls::pick(args.pid)?;
 		return Ok(ExitCode::SUCCESS);
@@ -95,6 +102,7 @@ pub fn run() -> Result<ExitCode> {
 		.truncate(false)
 		.open(local.join("session.lock"))?;
 	lock.try_lock().context("another BD launcher is using this profile")?;
+	let damage_overridden = std::env::var_os("DISCORD_GPUI_DAMAGE").is_some();
 	let session = if args.launch {
 		let exe = match package::cached(&cache, arch) {
 			Some(exe) => exe,
@@ -103,7 +111,7 @@ pub fn run() -> Result<ExitCode> {
 		check_protocol_owner(&exe)?;
 		let data = local.join("data");
 		fs::create_dir_all(&data)?;
-		let child = Command::new(&exe)
+		let child = phoenix_command(&exe, args.runtime, &themes, damage_overridden)
 			.current_dir(exe.parent().context("missing Phoenix directory")?)
 			.env("LIBDISCORD_DATA_DIR", &data)
 			.env("BD_THEMES_DIR", &themes)
@@ -116,8 +124,10 @@ pub fn run() -> Result<ExitCode> {
 		}
 	} else if args.start {
 		let exe = installed_phoenix()?;
-		let child = Command::new(&exe)
+		let active_themes = std::env::var_os("BD_THEMES_DIR").map(PathBuf::from).unwrap_or(themes);
+		let child = phoenix_command(&exe, args.runtime, &active_themes, damage_overridden)
 			.current_dir(exe.parent().context("missing Phoenix directory")?)
+			.env("BD_THEMES_DIR", active_themes)
 			.spawn()
 			.with_context(|| format!("starting {}", exe.display()))?;
 		Session {
@@ -179,6 +189,18 @@ pub fn run() -> Result<ExitCode> {
 	Ok(ExitCode::SUCCESS)
 }
 
+fn phoenix_command(exe: &Path, runtime: bool, themes: &Path, damage_overridden: bool) -> Command {
+	let mut command = Command::new(exe);
+	if runtime && !damage_overridden && fs::read_dir(themes).into_iter().flatten().flatten()
+		.filter(|entry| entry.file_name().to_string_lossy().ends_with(".theme.css"))
+		.any(|entry| fs::read_to_string(entry.path()).is_ok_and(|css| css.contains("#message-card")))
+	{
+		tracing::info!("requesting full GPUI frames for message cards");
+		command.env("DISCORD_GPUI_DAMAGE", "0");
+	}
+	command
+}
+
 /// The newest `%LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe`. Clears the crash counter first: after a few killed
 /// runs the Discord.exe stub falls back to the Electron client.
 fn installed_phoenix() -> Result<PathBuf> {
@@ -238,6 +260,23 @@ fn check_protocol_owner(exe: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn only_runtime_card_launches_request_full_frames() {
+		let themes = tempfile::tempdir().unwrap();
+		let full_frames = |runtime, overridden| {
+			let command = phoenix_command(Path::new("Discord.exe"), runtime, themes.path(), overridden);
+			let enabled = command.get_envs().any(|(key, value)| key == "DISCORD_GPUI_DAMAGE" && value == Some(std::ffi::OsStr::new("0")));
+			enabled
+		};
+		fs::write(themes.path().join("ignored.css"), "#message-card {}").unwrap();
+		fs::write(themes.path().join("base.theme.css"), "#chat-panel {}").unwrap();
+		assert!(!full_frames(true, false));
+		fs::write(themes.path().join("cards.theme.css"), "#message-card {background-color: black}").unwrap();
+		assert!(full_frames(true, false));
+		assert!(!full_frames(false, false));
+		assert!(!full_frames(true, true));
+	}
 	use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WS_OVERLAPPEDWINDOW};
 
 	#[test]

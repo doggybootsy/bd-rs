@@ -139,8 +139,20 @@ unsafe fn unmap_with(real: UnmapFn, this: *mut c_void, resource: *mut c_void, su
 				recolor_glyphs(data as *mut u32, desc.byte_width as usize / 112);
 			}
 			if desc.misc_flags & MISC_STRUCTURED != 0 && desc.stride != 0 {
+				if matches!(desc.stride, 96 | 112 | 160) && desc.byte_width % desc.stride == 0
+					&& let Some(clips) = crate::background::list_clips() {
+					let words = std::slice::from_raw_parts_mut(data as *mut u32, desc.byte_width as usize / 4);
+					if desc.stride == 96 {
+						crate::background::images(words);
+					}
+					clips.apply_batch(words, desc.stride as usize / 4);
+				}
 				sniff(&desc, data as *const u8);
 			} else if desc.bind_flags & 0x4 != 0 {
+				if matches!(desc.byte_width, 48 | 64) {
+					let words = &*(data as *const [u32; 12]);
+					crate::background::draw_constants(this, [words[4], words[5]], words[10]);
+				}
 				sniff_constants(&desc, data as *const u8);
 			}
 		}
@@ -319,6 +331,8 @@ fn token_id(hsla: [f32; 4], w: f32, h: f32) -> Option<&'static str> {
 	}
 	if is(0.667, 0.040, 0.608) {
 		Some("overlay")
+	} else if is(0.108, 1.0, 0.459) && w == 2.0 && h >= 16.0 {
+		Some("mention-bar")
 	} else if is(0.110, 1.000, 0.486) {
 		Some(if hsla[3] >= 0.99 { "mention-bar" } else { "mention" })
 	} else if is(0.653, 0.856, 0.647) {
@@ -348,16 +362,43 @@ fn token_id(hsla: [f32; 4], w: f32, h: f32) -> Option<&'static str> {
 	}
 }
 
+fn inset_mention([left, top, width, height]: [f32; 4], margins: [u32; 4]) -> [f32; 4] {
+	let [above, right, below, start] = margins.map(|value| value as f32);
+	let above = above.min((height - below - 22.0).max(0.0));
+	if width <= start + right || height <= above + below {
+		return [left, top, width, height];
+	}
+	[left + start, top + above, width - start - right, height - above - below]
+}
+
+#[test]
+fn mention_highlight_leaves_avatar_and_short_messages_visible() {
+	let gold = [0.108, 1.0, 0.459, 1.0];
+	assert_eq!(token_id(gold, 2.0, 240.0), Some("mention-bar"));
+	assert_eq!(token_id(gold, 24.0, 24.0), None);
+	let margins = [24, 16, 0, 72];
+	assert_eq!(inset_mention([375.0, 381.0, 730.0, 402.0], margins), [447.0, 405.0, 642.0, 378.0]);
+	assert_eq!(inset_mention([375.0, 381.0, 730.0, 22.0], margins), [447.0, 381.0, 642.0, 22.0]);
+}
+
 /// Paints a quad by its original colour. The translucent tokens keep Discord's alpha unless
 /// the theme gives its own.
 unsafe fn restyle_token(q: *mut u32) {
 	unsafe {
 		let hsla = [f32::from_bits(*q.add(12)), f32::from_bits(*q.add(13)), f32::from_bits(*q.add(14)), f32::from_bits(*q.add(15))];
-		let Some(id) = token_id(hsla, f32::from_bits(*q.add(4)), f32::from_bits(*q.add(5))) else {
+		let width = f32::from_bits(*q.add(4));
+		let height = f32::from_bits(*q.add(5));
+		let Some(id) = fill_token(hsla, width, height) else {
 			log_unmapped(q, hsla);
 			return;
 		};
 		let Some(style) = crate::style::node_style(id, 0) else { return };
+		if id == "mention" && style.margins != [0; 4] {
+			let bounds = [2, 3, 4, 5].map(|index| f32::from_bits(*q.add(index)));
+			for (index, value) in inset_mention(bounds, style.margins).into_iter().enumerate() {
+				*q.add(2 + index) = value.to_bits();
+			}
+		}
 		{
 			let mut seen = TOKENS_SEEN.lock().unwrap();
 			if !seen.contains(&id) {
@@ -366,35 +407,63 @@ unsafe fn restyle_token(q: *mut u32) {
 			}
 		}
 		// Fading quads and the translucent tokens keep Discord's alpha unless the theme gives its own.
-		let translucent = hsla[3] < 0.99 || matches!(id, "overlay" | "accent-soft" | "mention" | "overlay-light");
+		let translucent = (hsla[3] < 0.99 && id != "profile-backdrop") || matches!(id, "overlay" | "accent-soft" | "mention" | "overlay-light");
 		let alpha = if translucent && style.hsla[3] >= 0.999 { hsla[3] } else { style.hsla[3] };
 		for (k, value) in [style.hsla[0], style.hsla[1], style.hsla[2], alpha].iter().enumerate() {
 			*q.add(12 + k) = value.to_bits();
 		}
-		dedupe_translucent(q, id);
+		if let Some(radius) = style.radius {
+			for corner in 32..36 {
+				*q.add(corner) = radius.to_bits();
+			}
+		}
+		if matches!(id, "overlay" | "overlay-light") && width > 20.0 && height > 20.0 {
+			crate::hover::event(|| format!("{id} {},{} {width}x{height} alpha {} -> {alpha}", f32::from_bits(*q.add(2)), f32::from_bits(*q.add(3)), hsla[3]));
+		}
 	}
 }
 
-static FRAME_PAINTED: Mutex<Vec<(&'static str, [u32; 8])>> = Mutex::new(Vec::new());
-
-/// Forgets which translucent quads this frame has painted; called when the root quad arrives.
-pub fn new_frame() {
-	FRAME_PAINTED.lock().unwrap().clear();
+fn fill_token(hsla: [f32; 4], width: f32, height: f32) -> Option<&'static str> {
+	if width == 300.0 && height >= 350.0 && hsla == [0.0, 0.0, 0.0, 0.6] {
+		Some("profile-backdrop")
+	} else {
+		token_id(hsla, width, height)
+	}
 }
+
+type PaintedPanels = Vec<(&'static str, [u32; 8])>;
 
 /// Phoenix repeats a panel's quad many times (and nests several for one panel); stacked translucent
 /// copies would add up to opaque, so each look (same id, bounds and clip) is painted once per frame.
-unsafe fn dedupe_translucent(q: *mut u32, id: &'static str) {
+unsafe fn dedupe_translucent(q: *mut u32, id: &'static str, painted: &mut PaintedPanels) {
 	unsafe {
+		if crate::background::baked_fill(id, f32::from_bits(*q.add(14)), f32::from_bits(*q.add(15))) {
+			*q.add(15) = 0;
+			return;
+		}
 		if f32::from_bits(*q.add(15)) >= 0.99 {
 			return;
 		}
 		let key = (id, [2, 3, 4, 5, 6, 7, 8, 9].map(|k| *q.add(k)));
-		let mut painted = FRAME_PAINTED.lock().unwrap();
 		if painted.contains(&key) {
+			crate::hover::event(|| format!("suppressed {id} {:?}", key.1.map(f32::from_bits)));
 			*q.add(15) = 0f32.to_bits();
 		} else if painted.len() < 400 {
 			painted.push(key);
+		}
+	}
+}
+
+#[test]
+fn repeated_panel_is_suppressed_only_within_the_same_upload() {
+	let mut quad = [0u32; 40];
+	quad[14] = 0.1f32.to_bits();
+	for _ in 0..3 {
+		let mut painted = PaintedPanels::new();
+		for expected in [0.5, 0.0] {
+			quad[15] = 0.5f32.to_bits();
+			unsafe { dedupe_translucent(quad.as_mut_ptr(), "sidebar-nav", &mut painted) };
+			assert_eq!(f32::from_bits(quad[15]), expected);
 		}
 	}
 }
@@ -425,23 +494,66 @@ static SURFACES_SEEN: Mutex<Vec<(&'static str, u32)>> = Mutex::new(Vec::new());
 
 /// Names the big solid quads Phoenix paints for each region, by where and how big they are.
 /// Each name is the id Nocturne's rules use for that region.
-fn surface_id(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<&'static str> {
+fn surface_id(x: f32, y: f32, w: f32, h: f32, radius: f32, token: Option<&str>) -> Option<&'static str> {
+	if matches!(token, Some("bg-floating" | "bg-menu")) {
+		return None;
+	}
 	let near = |a: f32, b: f32| (a - b).abs() <= 1.5;
+	let panel_top = |top: f32| near(y, top) || (matches!(token, Some("bg-primary" | "bg-tertiary")) && near(y, top + 37.0));
 	if x == 0.0 && y == 0.0 && w >= 800.0 && h >= 500.0 {
 		Some("root")
-	} else if (60.0..=80.0).contains(&x) && near(y, 33.0) && (340.0..=380.0).contains(&w) && h >= 400.0 {
+	} else if (60.0..=80.0).contains(&x) && panel_top(33.0) && (240.0..=420.0).contains(&w) && h >= 400.0 {
 		Some("sidebar-nav")
-	} else if (420.0..=440.0).contains(&x) && (near(y, 33.0) || near(y, 82.0)) && w >= 600.0 && h >= 400.0 {
+	} else if (300.0..=500.0).contains(&x) && (panel_top(33.0) || panel_top(82.0)) && w >= 440.0 && h >= 400.0 {
 		Some("chat-messages-section")
-	} else if x >= 600.0 && near(y, 82.0) && (200.0..=420.0).contains(&w) && h >= 400.0 {
+	} else if x >= 600.0 && panel_top(82.0) && (200.0..=420.0).contains(&w) && h >= 400.0 {
 		Some("members-list")
-	} else if (430.0..=450.0).contains(&x) && w >= 600.0 && (55.0..=60.0).contains(&h) {
+	} else if token == Some("bg-profile") && (308.0..=510.0).contains(&x) && y >= 300.0 && w >= 320.0 && (h == 56.0 || h == 58.0) {
 		Some(if h >= 57.0 { "composer-edge" } else { "composer-field" })
-	} else if (2.0..=14.0).contains(&x) && (380.0..=440.0).contains(&w) && (50.0..=66.0).contains(&h) && radius > 0.0 {
+	} else if (2.0..=14.0).contains(&x) && (300.0..=480.0).contains(&w) && (50.0..=66.0).contains(&h) && (radius > 0.0 || token == Some("bg-secondary")) {
 		Some("user-panels")
 	} else {
 		None
 	}
+}
+
+#[test]
+fn streamer_banner_shifts_panel_origins() {
+	assert_eq!(surface_id(73.0, 70.0, 302.0, 803.0, 0.0, Some("bg-tertiary")), Some("sidebar-nav"));
+	for (top, token) in [(69.0, "bg-tertiary"), (70.0, "bg-primary"), (119.0, "bg-primary")] {
+		assert_eq!(surface_id(375.0, top, 1011.0, 873.0 - top, 0.0, Some(token)), Some("chat-messages-section"));
+	}
+	assert_eq!(surface_id(1026.0, 119.0, 360.0, 754.0, 0.0, Some("bg-primary")), Some("members-list"));
+	assert_eq!(surface_id(1026.0, 119.0, 360.0, 754.0, 0.0, Some("bg-floating")), None);
+}
+
+#[test]
+fn compact_and_wide_chat_layouts() {
+	for (left, width) in [(375.0, 624.0), (432.0, 771.0)] {
+		assert_eq!(surface_id(73.0, 33.0, left - 73.0, 767.0, 0.0, Some("bg-tertiary")), Some("sidebar-nav"));
+		assert_eq!(surface_id(left, 82.0, width + 16.0, 718.0, 0.0, Some("bg-primary")), Some("chat-messages-section"));
+		assert_eq!(surface_id(left + 8.0, 734.0, width, 58.0, 0.0, Some("bg-profile")), Some("composer-edge"));
+		assert_eq!(surface_id(left + 9.0, 735.0, width - 2.0, 56.0, 8.0, Some("bg-profile")), Some("composer-field"));
+	}
+	assert_eq!(surface_id(447.0, 519.0, 280.0, 56.0, 0.0, Some("bg-floating")), None);
+}
+
+#[test]
+fn popup_fills_are_not_wallpaper_panels() {
+	for (left, top, width, height, token) in [
+		(662.0, 81.0, 420.0, 683.0, "bg-floating"),
+		(592.0, 353.0, 496.0, 426.0, "bg-primary"),
+		(600.0, 113.0, 500.0, 680.0, "bg-primary"),
+		(40.0, 40.0, 1306.0, 774.0, "bg-primary"),
+		(114.0, 86.0, 220.0, 499.0, "bg-menu"),
+		(824.0, 720.0, 200.0, 70.0, "bg-menu"),
+	] {
+		assert_eq!(surface_id(left, top, width, height, 0.0, Some(token)), None);
+	}
+	assert_eq!(surface_id(1121.0, 82.0, 265.0, 772.0, 0.0, Some("bg-primary")), Some("members-list"));
+	assert_eq!(surface_id(8.0, 788.0, 359.0, 58.0, 0.0, Some("bg-secondary")), Some("user-panels"));
+	assert_eq!(fill_token([0.0, 0.0, 0.0, 0.6], 300.0, 578.0), Some("profile-backdrop"));
+	assert_ne!(fill_token([0.0, 0.0, 0.0, 0.6], 1386.0, 854.0), Some("profile-backdrop"));
 }
 
 unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
@@ -493,12 +605,32 @@ unsafe fn apply_border(q: *mut u32, style: &crate::style::RowStyle) {
 	}
 }
 
-/// Restyles sidebar row quads (about 343x32, solid) from the loaded theme's CSS.
-/// Only a hovered or selected row has such a quad; the pointer position says which.
+fn row_alpha(native: f32, themed: f32) -> f32 {
+	themed * (native / 0.16).clamp(0.0, 1.0)
+}
+
+#[test]
+fn overlapping_row_fades_preserve_animation_progress() {
+	for hz in [60, 120, 240] {
+		let frames = hz / 10;
+		for frame in 0..=frames {
+			let incoming = 0.16 * frame as f32 / frames as f32;
+			let outgoing = 0.16 - incoming;
+			assert!((row_alpha(incoming, 0.8) + row_alpha(outgoing, 0.8) - 0.8).abs() < 0.00001);
+			assert_eq!(row_alpha(0.2, 0.8), 0.8);
+		}
+	}
+}
+
 unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 	unsafe {
 		let frame = FRAME.fetch_add(1, Ordering::Relaxed);
 		let pointer = crate::cursor::logical();
+		crate::hover::event(|| format!("upload {frame}"));
+		let mut painted = PaintedPanels::new();
+		let mut panels = crate::background::Panels::default();
+		let mut messages = Vec::new();
+		let mut composer = None;
 		for i in 0..count {
 			let q = quads.add(i * 40);
 			survey(q, frame);
@@ -506,48 +638,57 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			log_point(q, i);
 			let f = |k: usize| f32::from_bits(*q.add(k));
 			let (x, y, w, h) = (f(2), f(3), f(4), f(5));
+			if *q.add(10) == 0 && token_id([f(12), f(13), f(14), f(15)], w, h) == Some("mention") {
+				messages.push([x, y, x + w, y + h].map(|value| value.round() as u32));
+			}
 			if map_mode() && *q.add(10) == 0 && f(15) > 0.0 && w >= 2.0 && h >= 2.0 {
 				map_quad(q);
 				continue;
 			}
 			if *q.add(10) == 0 && f(15) >= 0.99 {
-				if let Some(id) = surface_id(x, y, w, h, f(32)) {
+				let token = token_id([f(12), f(13), f(14), f(15)], w, h);
+				if let Some(id) = surface_id(x, y, w, h, f(32), token) {
+					if id == "composer-edge" && composer.is_none() {
+						composer = Some([x, w].map(|value| value.round() as u32));
+					}
 					restyle_surface(q, id, [x, y, w, h]);
+					if panels.record(id, [x, y, w, h], f(14), f(15)) {
+						*q.add(15) = 0;
+						continue;
+					}
 					if id == "root" {
-						new_frame();
+						painted.clear();
 						crate::background::root_uploaded(w, h);
 					}
-					dedupe_translucent(q, id);
+					dedupe_translucent(q, id, &mut painted);
 					log_tall(q, "after");
 					continue;
 				}
 			}
-			if !(60.0..=440.0).contains(&x) || !(300.0..=440.0).contains(&w) || !(28.0..=40.0).contains(&h) || *q.add(10) != 0 || f(15) <= 0.0 {
+			if !(60.0..=440.0).contains(&x) || !(300.0..=440.0).contains(&w) || !(28.0..=40.0).contains(&h) || *q.add(10) != 0
+				|| token_id([f(12), f(13), f(14), f(15)], w, h) != Some("overlay") {
 				if *q.add(10) == 0 {
 					restyle_token(q);
 				}
 				continue;
 			}
-			let hovered = pointer.is_some_and(|[px, py]| px >= x && px < x + w && py >= y && py < y + h);
 			// Discord paints the open channel at alpha 0.2; a hover only animates up to about 0.16.
 			let selected = f(15) >= 0.19;
+			let hovered = !selected || pointer.is_some_and(|[px, py]| px >= x && px < x + w && py >= y && py < y + h);
+			crate::hover::event(|| format!("row {x},{y} {w}x{h} alpha {} hover {hovered} selected {selected}", f(15)));
 			let key = [*q.add(2), *q.add(3), *q.add(4), *q.add(5), hovered as u32 | (selected as u32) << 1];
 			{
 				let mut seen = ROWS_SEEN.lock().unwrap();
 				if seen.len() < 60 && !seen.contains(&key) {
 					seen.push(key);
 					log_line(&format!(
-						"row quad x {x} y {y} w {w} h {h} hovered {hovered} selected {selected} pointer {pointer:?} was hsla {} {} {} {}",
+						"row quad x {x} y {y} w {w} h {h} hovered {hovered} selected {selected} was hsla {} {} {} {}",
 						f(12), f(13), f(14), f(15)
 					));
 				}
 			}
-			if !hovered && !selected {
-				// a hover fading out; with no redraw it would linger as a native grey band
-				*q.add(15) = 0f32.to_bits();
-				continue;
-			}
-			let Some(style) = crate::style::row_style(hovered, selected) else { continue };
+			let Some(mut style) = crate::style::row_style(hovered, selected) else { continue };
+			style.hsla[3] = row_alpha(f(15), style.hsla[3]);
 			for (k, value) in style.hsla.iter().enumerate() {
 				*q.add(12 + k) = value.to_bits();
 			}
@@ -558,6 +699,9 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			}
 			apply_border(q, &style);
 		}
+		panels.publish();
+		crate::background::composer(composer);
+		crate::background::message_rects(messages);
 		if std::env::var_os("BD_TRACE_DRAWS").is_some() && frame < 40 {
 			for i in 0..count {
 				let q = quads.add(i * 40);
@@ -802,12 +946,14 @@ macro_rules! entry_points {
 		const DRAW_HOOKS: [DrawFn; SLOTS] = [$({
 			unsafe extern "system" fn f(this: *mut c_void, a: u32, b: u32, c: u32, d: u32) {
 				unsafe {
-					let issue = crate::background::before_draw(this, [a, b, c, d]);
+					let (issue, restore) = crate::background::before_draw(this, [a, b, c, d]);
 					let real: DrawFn = std::mem::transmute(ORIGINALS[3][$i].load(Ordering::Acquire));
 					if issue {
 						real(this, a, b, c, d);
-						crate::background::after_draw(this, [a, b, c, d]);
-						crate::background::restore_blend(this);
+						crate::background::after_draw(this, [a, b, c, d], restore.is_some());
+						if let Some(state) = restore {
+							crate::background::restore_blend(this, state);
+						}
 					}
 				}
 			}
@@ -925,7 +1071,7 @@ pub fn install() -> Result<(), String> {
 			let n = hook_targets(&reference, false);
 			tick += 1;
 			// Repaint what was drawn before the hooks (a few times, as devices appear late) and after theme edits.
-			if changed || tick <= 5 {
+			if changed || tick == 1 || (tick <= 5 && FRAME.load(Ordering::Relaxed) == 0) {
 				crate::cursor::force_redraw();
 				crate::cursor::force_full_redraw();
 			}

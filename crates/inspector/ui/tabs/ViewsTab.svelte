@@ -15,7 +15,7 @@
 		<div class="toolbar">
 			<IconButton icon={icon("refresh")} onclick={move |_| session.refresh_views()} />
 			<IconButton icon={icon("clear")} onclick={move |_| session.select_view(None)} />
-			<text class="hint">{if session.renderer.get() { "Native views. Phoenix elements are in Elements." } else { "Win32 windows owned by Phoenix." }}</text>
+			<text class="hint">{if session.renderer.get() { "Native views. Phoenix elements are in Elements." } else { "Phoenix windows and accessibility geometry." }}</text>
 		</div>
 		<div class="tree">
 			{#each session.views.get().iter().map(|w| (w.title.clone(), w.key, w.root.clone())) as (title, key, root)}

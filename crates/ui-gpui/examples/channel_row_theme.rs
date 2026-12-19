@@ -1,7 +1,7 @@
 //! Paint a stock GPUI row with the shipped Nocturne CSS on hover.
 use bd_css::owned::{NodeData, OwnedTree};
 use bd_css::{ElementState, Origin, SheetId, StyleEngine};
-use bd_ui_gpui::{apply_background, gpui, gpui_platform};
+use bd_ui_gpui::{apply_background, apply_layout, gpui, gpui_platform};
 use gpui::{
 	App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled,
 	Window, WindowBounds, WindowOptions, div, point, px, rgb, size,
@@ -26,7 +26,6 @@ impl RowTest {
 		let root = nodes.add(None, NodeData::new("div"));
 		let mut row = NodeData::new("div");
 		row.id = Some("ch-wrap".to_owned());
-		row.state = ElementState::HOVER;
 		let target = nodes.add(Some(root), row);
 		Self {
 			engine,
@@ -40,10 +39,13 @@ impl RowTest {
 }
 
 impl Render for RowTest {
-	fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let row = self.nodes.node(self.target);
 		let parent = self.engine.compute(self.nodes.node(row.d().parent().unwrap()), None);
-		let hovered = self.engine.compute(row, Some(&parent));
+		let base = self.engine.compute(row, Some(&parent));
+		self.nodes.nodes[self.target].state = ElementState::HOVER;
+		let hovered = self.engine.compute(self.nodes.node(self.target), Some(&parent));
+		self.nodes.nodes[self.target].state = 0;
 
 		div()
 			.id("row-theme-test")
@@ -60,7 +62,7 @@ impl Render for RowTest {
 			.bg(rgb(0x282c32))
 			.text_color(rgb(0xe9ecf7))
 			.child("Press Space to toggle Nocturne")
-			.child(
+			.child(apply_layout(
 				div()
 					.id("target")
 					.mt(px(16.0))
@@ -71,7 +73,9 @@ impl Render for RowTest {
 					.flex()
 					.items_center()
 					.child("Target row"),
-			)
+				&base,
+				window,
+			))
 			.child(
 				div()
 					.mt(px(8.0))

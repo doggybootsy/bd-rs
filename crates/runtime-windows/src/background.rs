@@ -1,37 +1,209 @@
 //! Window background image (prototype).
 //!
-//! No shaders: when the root quad of a frame is uploaded, the next draw call first copies a
+//! No shaders: before opaque fills, each uncovered window region receives a
 //! pre-scaled picture into the render target with `CopySubresourceRegion`. A theme then makes
 //! the panels translucent (`background-color` with alpha) and the picture shows through.
 //!
 //! The picture is `background.png`, `.jpg` or `.jpeg` in `%APPDATA%\BetterDiscord Phoenix`,
 //! or the file named by `BD_BACKGROUND`.
 use crate::d3d::log_line;
+use crate::damage::{Coverage, clipped, window_region};
+use crate::panels::{Backdrops, Cards, Fill, Sprite};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-static FRAME_PAINTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static PENDING: AtomicBool = AtomicBool::new(false);
-/// Root quad size seen with the last upload; only a render target of this size is painted.
+static SHADE: AtomicU32 = AtomicU32::new(0);
+static SEPARATED: AtomicBool = AtomicBool::new(false);
 static ROOT: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
+fn schedule_refresh(needed: bool) {
+	static DIRTY: AtomicBool = AtomicBool::new(false);
+	DIRTY.store(needed, Ordering::Release);
+	if !needed { return; }
+	static PENDING_REFRESH: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+	let sender = PENDING_REFRESH.get_or_init(|| {
+		let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+		std::thread::spawn(move || while receiver.recv().is_ok() {
+			while receiver.recv_timeout(std::time::Duration::from_millis(35)).is_ok() {}
+			if DIRTY.swap(false, Ordering::AcqRel) {
+				crate::hover::event(|| "card refresh".to_string());
+				crate::cursor::refresh(true);
+			}
+		});
+		sender
+	});
+	let _ = sender.try_send(());
+}
+
+thread_local! {
+	static COMPOSER: Cell<Option<[u32; 2]>> = const { Cell::new(None) };
+	static IMAGES: RefCell<Vec<Sprite>> = const { RefCell::new(Vec::new()) };
+	static MESSAGE_RECTS: RefCell<Vec<[u32; 4]>> = const { RefCell::new(Vec::new()) };
+	static FRAME_PAINTED: RefCell<BTreeMap<usize, Coverage>> = const { RefCell::new(BTreeMap::new()) };
+	static UPLOAD_PANELS: Cell<Panels> = const { Cell::new(Panels::EMPTY) };
+	static FIRST_DRAW: Cell<bool> = const { Cell::new(false) };
+	static DRAW_CONSTANTS: Cell<(usize, [u32; 2], u32)> = const { Cell::new((0, [0; 2], 0)) };
+}
+
+fn padded_damage(scissor: Option<[i32; 4]>, width: u32, height: u32) -> bool {
+	scissor.is_some_and(|[left, top, right, bottom]| {
+		left > 0 && top > 0 && right > left && bottom > top && (right as u32) < width && (bottom as u32) < height
+	})
+}
+
+pub fn draw_constants(context: *mut c_void, dimensions: [u32; 2], offset: u32) {
+	FIRST_DRAW.set(true);
+	DRAW_CONSTANTS.set((context as usize, dimensions, offset));
+	FRAME_PAINTED.with_borrow_mut(BTreeMap::clear);
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Panels([Option<([u32; 4], f32)>; 3], Option<u32>, Option<u32>);
+
+static PANELS: Mutex<Panels> = Mutex::new(Panels::EMPTY);
+
+impl Panels {
+	const EMPTY: Self = Self([None; 3], None, None);
+
+	fn bounds(&self, width: u32, height: u32) -> Option<[[u32; 4]; 6]> {
+		let ([rail, top, chat, _], _) = self.0[0]?;
+		let members = self.0[2].map_or(width, |(rect, _)| rect[0]);
+		let body = self.0[2].map_or(top + 49, |(rect, _)| rect[1]);
+		let controls = self.1.unwrap_or(height);
+		Some([
+			[0, 0, width, top],
+			[0, top, rail, controls],
+			[rail, top, chat, controls],
+			[chat, top, width, body],
+			[chat, body, members, self.2.unwrap_or(height)],
+			[members, body, width, height],
+		])
+	}
+
+	pub fn record(&mut self, id: &str, bounds: [f32; 4], lightness: f32, alpha: f32) -> bool {
+		let separated = SEPARATED.load(Ordering::Relaxed);
+		if separated {
+			match id {
+				"user-panels" => self.1 = Some(bounds[1].round() as u32),
+				"composer-edge" => self.2 = Some(bounds[1].round() as u32),
+				_ => {}
+			}
+		}
+		let index = match id {
+			"sidebar-nav" => 0,
+			"chat-messages-section" => 1,
+			"members-list" => 2,
+			_ => return false,
+		};
+		if (!separated && SHADE.load(Ordering::Relaxed) == 0) || lightness != 0.0 || !(0.0..1.0).contains(&alpha) {
+			return false;
+		}
+		let [left, top, width, height] = bounds;
+		let rect = [left, top, left + width, top + height].map(|value| value.round() as u32);
+		if self.0[index].is_none_or(|(old, _)| rect[1] <= old[1]) {
+			self.0[index] = Some((rect, alpha));
+		}
+		true
+	}
+
+	pub fn publish(self) {
+		UPLOAD_PANELS.set(self);
+	}
+
+	fn resolve(self, candidate: Self, damage: [u32; 4], size: [u32; 2]) -> Self {
+		if candidate.0[0].is_none() || candidate.0[1].is_none() {
+			return self;
+		}
+		if self.0[0].is_none() || damage == [0, 0, size[0], size[1]] {
+			return candidate;
+		}
+		let covered = |([left, top, right, bottom], _): ([u32; 4], f32)| {
+			damage[0] <= left && damage[1] <= top && damage[2] >= right && damage[3] >= bottom
+		};
+		Self(std::array::from_fn(|index| {
+			let old = self.0[index];
+			let new = candidate.0[index];
+			if old.is_none_or(covered) && new.is_none_or(covered) { new } else { old }
+		}), self.1, self.2)
+	}
+
+	fn region(&self, column: u32, row: u32) -> usize {
+		self.0.iter().rposition(|entry| entry.is_some_and(|([left, top, right, bottom], _)| {
+			(left..right).contains(&column) && (top..bottom).contains(&row)
+		})).unwrap_or(3)
+	}
+
+	fn levels(&self, root: f32, tint: [u8; 3]) -> [[[u8; 256]; 3]; 4] {
+		std::array::from_fn(|index| {
+			let alpha = self.0.get(index).copied().flatten().map_or(0.0, |(_, alpha)| alpha);
+			tint.map(|channel| std::array::from_fn(|value| {
+				((value as f32 * (1.0 - root) + channel as f32 * root) * (1.0 - alpha)).round() as u8
+			}))
+		})
+	}
+}
+
 struct Scaled {
+	card_style: Option<Fill>,
+	cards: Option<Cards>,
+	backdrops: Backdrops,
+	tint: [u8; 3],
+	panels: Panels,
 	device: usize,
+	shade: u32,
 	width: u32,
 	height: u32,
 	format: u32,
 	texture: usize,
 }
 
+impl Scaled {
+	unsafe fn refresh_cards(&mut self, context: *mut c_void, damage: [u32; 4]) {
+		let Some(cards) = &mut self.cards else { return };
+		cards.follow_composer(COMPOSER.get(), damage);
+		let pixels = IMAGES.with_borrow(|images| MESSAGE_RECTS.with_borrow(|rects| cards.render(images, rects, damage, FORMATS_BGRA.contains(&self.format))));
+		if let Some(needed) = cards.refresh.take() { schedule_refresh(needed); }
+		let Some(pixels) = pixels else { return };
+		let [left, top, right, bottom] = cards.area;
+		let region = [left, top, 0, right, bottom, 1];
+		unsafe {
+			let update: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void, *const c_void, u32, u32) = std::mem::transmute(slot(context, 48));
+			update(context, self.texture as *mut c_void, 0, region.as_ptr().cast(), pixels.as_ptr().cast(), (right - left) * 4, 0);
+		}
+	}
+}
+
+pub fn message_rects(rects: Vec<[u32; 4]>) {
+	MESSAGE_RECTS.set(rects);
+}
+
+pub fn composer(bounds: Option<[u32; 2]>) {
+	COMPOSER.set(bounds);
+}
+
+pub fn images(words: &[u32]) {
+	IMAGES.with_borrow_mut(|images| {
+		images.clear();
+		for element in words.chunks_exact(24) {
+			if let Some(sprite) = Sprite::read(element) { images.push(sprite); }
+		}
+	});
+}
+
 struct State {
+	backdrops: Option<Backdrops>,
+	tint: [u8; 3],
 	source: Option<image::RgbaImage>,
 	loaded: bool,
 	scaled: Vec<Scaled>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { source: None, loaded: false, scaled: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { backdrops: None, tint: [0; 3], source: None, loaded: false, scaled: Vec::new() });
 
 const FORMATS_BGRA: [u32; 3] = [87, 90, 91];
 const FORMATS_RGBA: [u32; 3] = [27, 28, 29];
@@ -63,14 +235,136 @@ fn load(state: &mut State) {
 pub fn root_uploaded(w: f32, h: f32) {
 	read_skip();
 	DRAW_NO.store(0, Ordering::Relaxed);
-	FRAME_PAINTED.lock().unwrap().clear();
 	TRACE_FRAMES.fetch_add(1, Ordering::Relaxed);
 	TRACE_DRAWS.store(0, Ordering::Relaxed);
+	let backdrops = Backdrops::from_theme();
+	let (shade, tint) = crate::style::node_style("root", 0)
+		.filter(|style| style.has_fill && style.hsla[3] > 0.0 && (style.hsla[3] < 1.0 || backdrops.active()))
+		.map_or((0, [0; 3]), |style| (style.hsla[3].to_bits(), style.rgb));
 	let mut state = STATE.lock().unwrap();
-	load(&mut state);
-	if state.source.is_some() {
+	let solid = shade == 1.0f32.to_bits();
+	if !solid { load(&mut state); }
+	if solid || state.source.is_some() {
+		SEPARATED.store(backdrops.active(), Ordering::Relaxed);
+		state.backdrops = Some(backdrops);
+		state.tint = tint;
+		SHADE.store(shade, Ordering::Relaxed);
 		*ROOT.lock().unwrap() = (w as u32, h as u32);
 		PENDING.store(true, Ordering::Release);
+	} else {
+		SEPARATED.store(false, Ordering::Relaxed);
+		SHADE.store(0, Ordering::Relaxed);
+		PENDING.store(false, Ordering::Release);
+	}
+}
+
+pub fn list_clips() -> Option<crate::panels::ListClips> {
+	if !SEPARATED.load(Ordering::Relaxed) { return None; }
+	let backdrops = STATE.lock().ok()?.backdrops?;
+	let (width, height) = *ROOT.lock().ok()?;
+	let current = *PANELS.lock().ok()?;
+	let upload = UPLOAD_PANELS.get();
+	let layout = if upload.0[0].is_some() && upload.0[1].is_some() && upload.1.is_some() && upload.2.is_some() { upload } else { current };
+	let mut bounds = layout.bounds(width, height).or_else(|| upload.bounds(width, height))?;
+	if let Some([origin, span]) = COMPOSER.get() {
+		let left = bounds[4][0];
+		let edge = origin.saturating_add(span).saturating_add(origin.saturating_sub(left));
+		if origin > left && edge <= width {
+			bounds[4][2] = edge;
+			bounds[5][0] = edge;
+		}
+	}
+	Some(backdrops.list_clips(bounds))
+}
+
+pub fn baked_fill(id: &str, lightness: f32, alpha: f32) -> bool {
+	let shade = SHADE.load(Ordering::Relaxed);
+	shade != 0 && matches_shade(id, lightness, alpha, shade)
+}
+
+fn matches_shade(id: &str, lightness: f32, alpha: f32, shade: u32) -> bool {
+	alpha.to_bits() == shade && (id == "root" || (alpha < 1.0 && lightness == 0.0 && matches!(id, "sidebar-nav" | "members-list" | "chat-messages-section")))
+}
+
+#[cfg(test)]
+fn shade_table(alpha: f32) -> [u8; 256] {
+	Panels::default().levels(alpha, [0; 3])[3][0]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	#[test]
+	fn hover_cannot_relayout_other_panels() {
+		let size = [1386, 873];
+		let full = Panels([Some(([73, 33, 375, 873], 0.5)), Some(([375, 32, 1386, 873], 0.4)), Some(([1121, 82, 1386, 873], 0.3))], Some(807), Some(807));
+		let partial = Panels([full.0[0], Some(([375, 33, 1386, 873], 0.4)), None], None, None);
+		assert_eq!(full.bounds(1386, 873).unwrap()[4], [375, 82, 1121, 807]);
+		let mut current = full;
+		for damage in [[80, 299, 368, 343], [79, 248, 367, 316], [65, 32, 376, 873], [29, 110, 586, 322], [446, 826, 449, 846]].into_iter().cycle().take(1000) {
+			current = current.resolve(partial, damage, size);
+			assert!(current == full);
+		}
+		assert!(current.resolve(partial, [1121, 82, 1386, 873], size).0[2].is_none());
+		assert!(current.resolve(partial, [0, 0, 1386, 873], size) == partial);
+	}
+
+	#[test]
+	fn panel_shades_do_not_stack_on_overlapping_chat() {
+		let panels = Panels([Some(([73, 33, 375, 800], 0.5)), Some(([375, 33, 1280, 800], 0.4)), Some(([1015, 82, 1280, 800], 0.3))], None, None);
+		let tables = panels.levels(0.4, [0; 3]);
+		assert_eq!([0, 73, 375, 1015].map(|column| tables[panels.region(column, 100)][0][100]), [60, 30, 36, 42]);
+		assert_eq!(tables[panels.region(1015, 81)][0][100], 36);
+		let tinted = panels.levels(0.8, [31, 10, 24]);
+		assert_eq!(tinted[3].map(|channel| channel[100]), [45, 28, 39]);
+	}
+
+	#[test]
+	fn blended_avatar_damage_excludes_transparent_sprites() {
+		assert!(padded_damage(Some([1, 1, 41, 41]), 1312, 896));
+		assert!(padded_damage(Some([43, 1, 83, 41]), 1312, 896));
+		assert!(padded_damage(Some([291, 1, 579, 89]), 1312, 896));
+		assert!(!padded_damage(Some([0, 0, 38, 38]), 64, 64));
+		assert!(!padded_damage(Some([0, 0, 270, 108]), 288, 128));
+		assert!(!padded_damage(None, 1312, 896));
+	}
+
+	#[test]
+	fn clearvision_hover_uses_the_idle_shade() {
+		let levels = shade_table(0.4);
+		assert_eq!([57, 84, 148].map(|channel| levels[channel]), [34, 50, 89]);
+		assert_eq!(shade_table(0.0), std::array::from_fn(|value| value as u8));
+	}
+
+	#[test]
+	fn repeated_row_damage_keeps_the_same_luminance() {
+		let shade = 0.4f32;
+		let levels = shade_table(shade);
+		let wallpaper = [148, 88, 147, 156, 175, 234, 162];
+		let idle = wallpaper.map(|channel| levels[channel]);
+		let mut displayed = idle;
+		for position in (0..434).chain((0..434).rev()) {
+			let row = position / 62;
+			displayed[row] = levels[wallpaper[row]];
+			for layer in ["root", "chat-messages-section", "sidebar-nav"].into_iter().take(position % 4) {
+				if !matches_shade(layer, 0.0, shade, shade.to_bits()) {
+					displayed[row] = levels[displayed[row] as usize];
+				}
+			}
+			assert_eq!(displayed, idle);
+		}
+	}
+
+	#[test]
+	fn only_matching_backdrops_skip_the_second_fill() {
+		let shade = 0.4f32.to_bits();
+		assert!(matches_shade("root", 0.0, 0.4, shade));
+		assert!(!matches_shade("bg-primary", 0.0, 0.4, shade));
+		assert!(!matches_shade("overlay", 0.0, 0.4, shade));
+		assert!(!matches_shade("sidebar-nav", 0.15, 0.4, shade));
+		assert!(!matches_shade("sidebar-nav", 0.0, 0.6, shade));
+		assert!(matches_shade("root", 0.13, 1.0, 1.0f32.to_bits()));
+		assert!(!matches_shade("sidebar-nav", 0.0, 1.0, 1.0f32.to_bits()));
 	}
 }
 
@@ -112,31 +406,42 @@ struct SubresourceData {
 }
 
 /// Runs in front of every draw call; cheap unless a root quad was just uploaded.
-pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) -> bool {
-	trace_draw(context, args);
+pub unsafe fn before_draw(context: *mut c_void, args: [u32; 4]) -> (bool, Option<BlendState>) {
+	unsafe { trace_draw(context, args) };
 	let skip = SKIP.load(Ordering::Relaxed);
 	let skipped = skip != 0 && (DRAW_NO.fetch_add(1, Ordering::Relaxed) + 1 == skip || skip == 999);
-	if PENDING.load(Ordering::Acquire) {
-		unsafe { paint(context) };
-	}
-	if !skipped {
-		unsafe { fix_blend(context) };
-	}
-	!skipped
+	let restore = if !skipped && PENDING.load(Ordering::Acquire) {
+		unsafe { fix_blend(context) }
+	} else {
+		None
+	};
+	(!skipped, restore)
 }
 
-static BLEND: Mutex<usize> = Mutex::new(0);
-static BLEND_FIXED: AtomicBool = AtomicBool::new(false);
-static RESTORE: Mutex<Option<(usize, [f32; 4], u32)>> = Mutex::new(None);
+pub struct BlendState(*mut c_void, [f32; 4], u32);
+
+unsafe fn alpha_blend(context: *mut c_void) -> Option<*mut c_void> {
+	unsafe {
+		let get_device: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 3));
+		let mut device = std::ptr::null_mut();
+		get_device(context, &mut device);
+		if device.is_null() {
+			return None;
+		}
+		let create: unsafe extern "system" fn(*mut c_void, *const [u32; 66], *mut *mut c_void) -> i32 = std::mem::transmute(slot(device, 20));
+		let mut desc = [0u32; 66];
+		desc[2..10].copy_from_slice(&[1, 5, 6, 1, 2, 6, 1, 15]);
+		let mut blend = std::ptr::null_mut();
+		let result = create(device, &desc, &mut blend);
+		release(device);
+		(result >= 0 && !blend.is_null()).then_some(blend)
+	}
+}
 
 /// Some of Phoenix's passes (the opaque fills) draw with blending off, which would overwrite the picture
-/// with a translucent panel's own colour. Those draws into the window get an alpha-blend state borrowed from
-/// one of Phoenix's own blended draws.
-unsafe fn fix_blend(context: *mut c_void) {
+/// with a translucent panel's own colour.
+unsafe fn fix_blend(context: *mut c_void) -> Option<BlendState> {
 	unsafe {
-		if !STATE.lock().unwrap().source.is_some() {
-			return;
-		}
 		let get: unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut f32, *mut u32) = std::mem::transmute(slot(context, 91));
 		let mut state = std::ptr::null_mut();
 		let (mut factor, mut mask) = ([0f32; 4], 0u32);
@@ -147,54 +452,39 @@ unsafe fn fix_blend(context: *mut c_void) {
 			let mut desc = [0u32; 66];
 			get_desc(state, &mut desc);
 			enabled = desc[2] != 0;
+			crate::hover::event(|| format!("blend {:?}", &desc[2..10]));
 		}
-		let mut cache = BLEND.lock().unwrap();
+		let first = FIRST_DRAW.replace(false);
 		if enabled {
-			let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(slot(state, 1));
-			add_ref(state);
-			if *cache != 0 {
-				release(*cache as *mut c_void);
+			if first {
+				paint(context, true);
 			}
-			*cache = state as usize;
 			release(state);
-			return;
+			return None;
 		}
-		if *cache == 0 {
+		if !paint(context, false) {
 			release(state);
-			return;
+			return None;
 		}
-		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
-		let mut view = std::ptr::null_mut();
-		get_targets(context, 1, &mut view, std::ptr::null_mut());
-		if view.is_null() {
+		let Some(blend) = alpha_blend(context) else {
+			crate::hover::event(|| "alpha failed".into());
 			release(state);
-			return;
-		}
-		let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(view, 7));
-		let mut target = std::ptr::null_mut();
-		get_resource(view, &mut target);
-		release(view);
-		let main = !target.is_null() && FRAME_PAINTED.lock().unwrap().contains(&(target as usize));
-		release(target);
-		if !main {
-			release(state);
-			return;
-		}
+			return None;
+		};
 		let set: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32) = std::mem::transmute(slot(context, 35));
-		set(context, *cache as *mut c_void, factor.as_ptr(), mask);
-		*RESTORE.lock().unwrap() = Some((state as usize, factor, mask));
-		BLEND_FIXED.store(true, Ordering::Relaxed);
+		set(context, blend, factor.as_ptr(), mask);
+		release(blend);
+		crate::hover::event(|| "alpha applied".into());
+		Some(BlendState(state, factor, mask))
 	}
 }
 
 /// Puts back the blend state `fix_blend` replaced.
-pub unsafe fn restore_blend(context: *mut c_void) {
+pub unsafe fn restore_blend(context: *mut c_void, BlendState(state, factor, mask): BlendState) {
 	unsafe {
-		let Some((state, factor, mask)) = RESTORE.lock().unwrap().take() else { return };
-		BLEND_FIXED.store(false, Ordering::Relaxed);
 		let set: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32) = std::mem::transmute(slot(context, 35));
-		set(context, state as *mut c_void, factor.as_ptr(), mask);
-		release(state as *mut c_void);
+		set(context, state, factor.as_ptr(), mask);
+		release(state);
 	}
 }
 
@@ -236,7 +526,7 @@ unsafe fn clip_state(context: *mut c_void) -> (Option<[i32; 4]>, [f32; 4]) {
 	}
 }
 
-unsafe fn paint(context: *mut c_void) -> bool {
+unsafe fn paint(context: *mut c_void, blended: bool) -> bool {
 	unsafe {
 		let mut painted = false;
 		let get_targets: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 89));
@@ -256,35 +546,34 @@ unsafe fn paint(context: *mut c_void) -> bool {
 		let mut desc = Texture2dDesc::default();
 		get_desc(target, &mut desc);
 		let (root_w, root_h) = *ROOT.lock().unwrap();
-		static LOGGED: AtomicBool = AtomicBool::new(false);
-		let fits = desc.width >= 800 && desc.height >= 500 && desc.width.abs_diff(root_w) <= 64 && desc.height.abs_diff(root_h) <= 64;
-		if !fits && !LOGGED.swap(true, Ordering::Relaxed) {
-			log_line(&format!("background: target {}x{} format {} does not fit root {root_w}x{root_h}", desc.width, desc.height, desc.format));
-		}
-		if fits && (FORMATS_BGRA.contains(&desc.format) || FORMATS_RGBA.contains(&desc.format)) {
-			// Phoenix renders partial redraws into window-sized offscreen layers that are composited
-			// opaquely over the window, so every such target gets the picture under its scissor, once a frame.
+		let (owner, dimensions, offset) = DRAW_CONSTANTS.get();
+		if owner == context as usize
+			&& dimensions == [desc.width, desc.height].map(|size| (size as f32).to_bits())
+			&& desc.sample_count == 1
+			&& root_w <= 16384 && root_h <= 16384
+			&& (FORMATS_BGRA.contains(&desc.format) || FORMATS_RGBA.contains(&desc.format))
+		{
+			// One upload can contain several disjoint redraws in the same texture.
 			let (scissor, _) = clip_state(context);
-			let full = scissor.is_none_or(|[l, t, r, b]| r - l >= root_w as i32 - 2 && b - t >= root_h as i32 - 2);
-			let first = {
-				let mut done = FRAME_PAINTED.lock().unwrap();
-				if done.contains(&(target as usize)) {
-					false
-				} else {
-					done.push(target as usize);
-					true
-				}
-			};
-			if first {
-				if let Some(texture) = scaled_texture(context, &desc) {
+			crate::hover::event(|| format!("pass {}x{} {scissor:?} offset {},{} blended {blended}", desc.width, desc.height, offset as i16, (offset >> 16) as i16));
+			if (!blended || padded_damage(scissor, desc.width, desc.height))
+				&& let Some(bounds) = clipped(scissor, desc.width, desc.height)
+				&& let Some((rect, source)) = window_region(bounds, offset, root_w, root_h)
+			{
+				let key = target as usize;
+				let pieces = FRAME_PAINTED.with_borrow(|targets| targets.get(&key).map_or_else(|| vec![rect], |coverage| coverage.uncovered(rect)));
+				if pieces.is_empty() {
+					painted = true;
+				} else if let Some(texture) = scaled_texture(context, root_w, root_h, desc.format, source) {
+					crate::hover::event(|| format!("copy {source:?} parts {}", pieces.len()));
 					let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void) = std::mem::transmute(slot(context, 46));
-					match scissor {
-						Some([l, t, r, b]) if !full && r > l && b > t => {
-							let region = [l.max(0) as u32, t.max(0) as u32, 0u32, (r as u32).min(desc.width), (b as u32).min(desc.height), 1u32];
-							copy(context, target, 0, region[0], region[1], 0, texture as *mut c_void, 0, region.as_ptr() as *const c_void);
-						}
-						_ => copy(context, target, 0, 0, 0, 0, texture as *mut c_void, 0, std::ptr::null()),
+					for [left, top, right, bottom] in pieces {
+						let start_x = source[0] + (left - rect[0]);
+						let start_y = source[1] + (top - rect[1]);
+						let region = [start_x, start_y, 0, start_x + (right - left), start_y + (bottom - top), 1];
+						copy(context, target, 0, left, top, 0, texture as *mut c_void, 0, region.as_ptr().cast());
 					}
+					FRAME_PAINTED.with_borrow_mut(|targets| targets.entry(key).or_default().record(rect));
 					painted = true;
 				}
 			}
@@ -294,8 +583,8 @@ unsafe fn paint(context: *mut c_void) -> bool {
 	}
 }
 
-/// The picture scaled to cover `desc`, as a GPU texture of the same format, built once per size.
-unsafe fn scaled_texture(context: *mut c_void, desc: &Texture2dDesc) -> Option<usize> {
+unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: u32, damage: [u32; 4]) -> Option<usize> {
+	let card_style = Fill::from_theme("message-card");
 	unsafe {
 		let get_device: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 3));
 		let mut device = std::ptr::null_mut();
@@ -305,34 +594,76 @@ unsafe fn scaled_texture(context: *mut c_void, desc: &Texture2dDesc) -> Option<u
 		}
 		release(device);
 		let mut state = STATE.lock().unwrap();
-		if let Some(hit) = state.scaled.iter().find(|s| s.device == device as usize && s.width == desc.width && s.height == desc.height && s.format == desc.format) {
+		let shade = SHADE.load(Ordering::Relaxed);
+		let panels = {
+			let mut current = PANELS.lock().unwrap();
+			let candidate = UPLOAD_PANELS.get();
+			let next = current.resolve(candidate, damage, [width, height]);
+			if next != *current {
+				crate::hover::event(|| format!("layout {:?} damage {damage:?}", next.0));
+				*current = next;
+			} else if candidate != next {
+				crate::hover::event(|| format!("layout-retained {damage:?}"));
+			}
+			next
+		};
+		if damage == [0, 0, width, height] && let Some(bounds) = panels.bounds(width, height) {
+			crate::layout::observe(bounds);
+		}
+		let tint = state.tint;
+		let backdrops = state.backdrops.unwrap_or_default();
+		let card_style = card_style.filter(|_| panels.2.is_some());
+		if let Some(hit) = state.scaled.iter_mut().find(|s| s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
+			hit.refresh_cards(context, damage);
 			return Some(hit.texture);
 		}
-		let source = state.source.as_ref()?;
-		let (w, h) = (desc.width, desc.height);
-		let scale = (w as f32 / source.width() as f32).max(h as f32 / source.height() as f32);
-		let (sw, sh) = (((source.width() as f32 * scale).ceil() as u32).max(w), ((source.height() as f32 * scale).ceil() as u32).max(h));
-		let resized = image::imageops::resize(source, sw, sh, image::imageops::FilterType::Triangle);
-		let (ox, oy) = ((sw - w) / 2, (sh - h) / 2);
-		let bgra = FORMATS_BGRA.contains(&desc.format);
-		let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-		for y in 0..h {
-			for x in 0..w {
-				let p = resized.get_pixel(ox + x, oy + y).0;
-				pixels.extend_from_slice(&if bgra { [p[2], p[1], p[0], 255] } else { [p[0], p[1], p[2], 255] });
+		crate::hover::event(|| format!("rebuild {width}x{height}"));
+		let (w, h) = (width, height);
+		let bgra = FORMATS_BGRA.contains(&format);
+		let mut pixels = if shade == 1.0f32.to_bits() {
+			let [red, green, blue] = tint;
+			let pixel = if bgra { [blue, green, red, 255] } else { [red, green, blue, 255] };
+			pixel.repeat((w * h) as usize)
+		} else {
+			let source = state.source.as_ref()?;
+			let scale = (w as f32 / source.width() as f32).max(h as f32 / source.height() as f32);
+			let (sw, sh) = (((source.width() as f32 * scale).ceil() as u32).max(w), ((source.height() as f32 * scale).ceil() as u32).max(h));
+			let resized = image::imageops::resize(source, sw, sh, image::imageops::FilterType::Triangle);
+			let (ox, oy) = ((sw - w) / 2, (sh - h) / 2);
+			let tables = panels.levels(f32::from_bits(shade), tint);
+			let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+			for y in 0..h {
+				for x in 0..w {
+					let levels = &tables[panels.region(x, y)];
+					let pixel = resized.get_pixel(ox + x, oy + y).0;
+					let [red, green, blue] = std::array::from_fn(|index| levels[index][pixel[index] as usize]);
+					pixels.extend_from_slice(&if bgra { [blue, green, red, 255] } else { [red, green, blue, 255] });
+				}
 			}
+			pixels
+		};
+		let cards = card_style.or(backdrops.chat()).filter(|_| panels.2.is_some()).and_then(|fill| {
+			let [left, top, right, bottom] = panels.bounds(width, height)?[4];
+			let mut cards = Cards::new([left, top, width, height], fill, &pixels, width)?;
+			cards.set_viewport(right, bottom, backdrops, card_style.is_none());
+			Some(cards)
+		});
+		if backdrops.active() && let Some(bounds) = panels.bounds(width, height) {
+			backdrops.paint(&mut pixels, width, bgra, bounds);
 		}
-		let spec = Texture2dDesc { width: w, height: h, mips: 1, array: 1, format: desc.format, sample_count: 1, usage: 0, ..Default::default() };
+		let spec = Texture2dDesc { width, height, mips: 1, array: 1, format, sample_count: 1, usage: 0, ..Default::default() };
 		let init = SubresourceData { data: pixels.as_ptr().cast(), pitch: w * 4, slice: 0 };
 		let create: unsafe extern "system" fn(*mut c_void, *const Texture2dDesc, *const SubresourceData, *mut *mut c_void) -> i32 = std::mem::transmute(slot(device, 5));
 		let mut texture = std::ptr::null_mut();
 		let hr = create(device, &spec, &init, &mut texture);
 		if hr < 0 || texture.is_null() {
-			log_line(&format!("background: CreateTexture2D {w}x{h} format {} failed {hr:#x}", desc.format));
+			log_line(&format!("background: CreateTexture2D {w}x{h} format {format} failed {hr:#x}"));
 			return None;
 		}
-		log_line(&format!("background: painting {w}x{h} (format {})", desc.format));
-		state.scaled.push(Scaled { device: device as usize, width: w, height: h, format: desc.format, texture: texture as usize });
+		log_line(&format!("background: painting {w}x{h} (format {format}, shade {})", f32::from_bits(shade)));
+		let mut scaled = Scaled { device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
+		scaled.refresh_cards(context, damage);
+		state.scaled.push(scaled);
 		Some(texture as usize)
 	}
 }
@@ -424,7 +755,7 @@ static PROBE_STAGING: Mutex<(usize, usize)> = Mutex::new((0, 0));
 
 /// Debug: after each draw into a window-sized target, reads four pixels back and logs the ones the
 /// draw changed, which names the draw that paints each region.
-pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
+pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4], blend_fixed: bool) {
 	unsafe {
 		if std::env::var_os("BD_TRACE_DRAWS").is_none() || TRACE_FRAMES.load(Ordering::Relaxed) == 0 || TRACE_FRAMES.load(Ordering::Relaxed) > 1_000_000 {
 			return;
@@ -487,7 +818,7 @@ pub unsafe fn after_draw(context: *mut c_void, args: [u32; 4]) {
 						TRACE_FRAMES.load(Ordering::Relaxed),
 						TRACE_DRAWS.load(Ordering::Relaxed),
 						value,
-						BLEND_FIXED.load(Ordering::Relaxed),
+						blend_fixed,
 						target as usize
 					));
 				}

@@ -26,7 +26,7 @@ fn absolute_jump(destination: usize) -> [u8; JUMP_LEN] {
 fn allocate_near(target: usize, size: usize) -> Option<usize> {
 	let mut state = ARENA_STATE.lock().unwrap();
 	let (base, used) = *state;
-	if base != 0 && used + size <= ARENA {
+	if base != 0 && used + size <= ARENA && base.abs_diff(target) < 0x4000_0000 {
 		state.1 += size;
 		return Some(base + used);
 	}

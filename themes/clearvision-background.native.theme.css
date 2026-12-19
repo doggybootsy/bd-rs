@@ -2,7 +2,7 @@
  * @name ClearVision + background (native)
  * @description ClearVision's blue accents (converted) over translucent panels, so background.png shows through.
  * Uses ClearVision's own default picture (themes/assets/clearvision-sapphire.jpg, copy it to %APPDATA%\BetterDiscord Phoenix\background.jpg)
- * and its default shading, rgba(0, 0, 0, 0.4).
+ * Panel opacity is layered over the 40% wallpaper dim.
  */
 
 @media (platform: desktop) {
@@ -10,29 +10,48 @@
 		background-color: rgba(0, 0, 0, 0.4);
 	}
 
-	#sidebar-nav,
+	#sidebar-nav {
+		background-color: rgba(0, 0, 0, 0.5);
+	}
+
 	#members-list {
-		background-color: rgba(0, 0, 0, 0.4);
-		border-radius: 12px;
-		border: 1px solid rgba(39, 128, 230, 0.35);
+		background-color: rgba(0, 0, 0, 0.3);
 	}
 
 	#chat-messages-section {
 		background-color: rgba(0, 0, 0, 0.4);
-		border-radius: 12px;
-		border: 1px solid rgba(39, 128, 230, 0.35);
 	}
 
-	#bg-tertiary {
-		background-color: rgba(0, 0, 0, 0.4);
+	#composer-edge {
+		background-color: #243650;
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		border-radius: 8px;
 	}
 
+	#composer-field {
+		background-color: #132139;
+		border-radius: 8px;
+	}
+
+	#user-panels {
+		background-color: #0a162b;
+	}
+
+	#bg-tertiary,
 	#bg-primary {
-		background-color: rgba(0, 0, 0, 0.4);
+		background-color: #0b162a;
 	}
 
-	#bg-secondary {
-		background-color: rgba(0, 0, 0, 0.4);
+	#bg-secondary,
+	#bg-profile-card {
+		background-color: #122139;
+	}
+
+	#bg-profile,
+	#profile-backdrop,
+	#bg-menu,
+	#bg-floating {
+		background-color: #08152b;
 	}
 
 	#ch-wrap:hover {

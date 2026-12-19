@@ -57,6 +57,10 @@ pub fn logical() -> Option<[f32; 2]> {
 /// screen before the hooks went in (or before a theme changed) would otherwise stay native.
 /// A `WM_SIZE` with the unchanged size is its cue to rebuild its frame.
 pub fn force_redraw() {
+	refresh(false);
+}
+
+pub fn refresh(rebuild: bool) {
 	let hwnd = MAIN.load(Ordering::Relaxed) as HWND;
 	unsafe {
 		if hwnd.is_null() || IsWindow(hwnd) == 0 {
@@ -67,6 +71,13 @@ pub fn force_redraw() {
 		let size = ((rect.bottom as usize & 0xffff) << 16) | (rect.right as usize & 0xffff);
 		let kind = if IsZoomed(hwnd) != 0 { 2 } else { 0 };
 		let mut result = 0;
+		if rebuild {
+			let mut owner = 0;
+			GetWindowThreadProcessId(hwnd, &mut owner);
+			if owner != GetCurrentProcessId() || rect.right <= 1 || rect.bottom <= 1
+				|| windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) != 0 { return; }
+			SendMessageTimeoutW(hwnd, WM_SIZE, kind, size as isize - 1, SMTO_ABORTIFHUNG, 500, &mut result);
+		}
 		SendMessageTimeoutW(hwnd, WM_SIZE, kind, size as isize, SMTO_ABORTIFHUNG, 500, &mut result);
 		InvalidateRect(hwnd, std::ptr::null(), 0);
 	}

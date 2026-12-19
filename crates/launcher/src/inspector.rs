@@ -21,7 +21,16 @@ pub fn start(profile: &Path, plugins: PathBuf, host: Arc<Mutex<PluginHost>>, pid
 				detail: "Visible Win32 windows".into()
 			}],
 		})),
-		"views.tree" => super::process::tree(pid).map(|v| json!(v)).map_err(|e| e.to_string()),
+		"views.tree" => {
+			let mut views = super::process::tree(pid).map_err(|e| e.to_string())?;
+			if !views.is_empty()
+				&& let Ok(snapshot) = super::controls::layout_snapshot(pid)
+				&& let Some(window) = views.iter_mut().find(|view| view.id == snapshot.window as u64)
+			{
+				window.root.children.push(snapshot.view());
+			}
+			Ok(json!(views))
+		}
 		"addons.list" | "plugins.list" | "addons.set" => {
 			let mut host = host.lock().map_err(|_| "plugin host unavailable")?;
 			if req.method == "addons.set" {

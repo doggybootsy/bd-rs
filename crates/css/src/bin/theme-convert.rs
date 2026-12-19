@@ -1,4 +1,4 @@
-//! `theme-convert <web-theme.theme.css> [-o out.css] [--fetch] [--radius PX]`
+//! `theme-convert <web-theme.theme.css> [-o out.css] [--fetch] [--radius PX] [--panels]`
 //!
 //! Turns a web BetterDiscord theme into a native Phoenix theme (see `bd_css::convert`).
 //! `--fetch` (needs the `fetch` feature) downloads the theme's remote `@import`s first,
@@ -44,6 +44,7 @@ fn main() {
 	let mut input: Option<PathBuf> = None;
 	let mut out: Option<PathBuf> = None;
 	let mut fetch = false;
+	let mut panels = false;
 	let mut radius: Option<f32> = None;
 	let mut args = std::env::args().skip(1);
 	while let Some(a) = args.next() {
@@ -51,11 +52,12 @@ fn main() {
 			"-o" | "--out" => out = args.next().map(PathBuf::from),
 			"--radius" => radius = args.next().and_then(|v| v.parse().ok()),
 			"--fetch" => fetch = true,
+			"--panels" => panels = true,
 			_ => input = Some(PathBuf::from(a)),
 		}
 	}
 	let Some(input) = input else {
-		eprintln!("usage: theme-convert <theme.css> [-o out.css] [--fetch] [--radius PX]");
+		eprintln!("usage: theme-convert <theme.css> [-o out.css] [--fetch] [--radius PX] [--panels]");
 		std::process::exit(2);
 	};
 	let mut css = std::fs::read_to_string(&input).unwrap_or_else(|e| {
@@ -71,7 +73,7 @@ fn main() {
 		.find_map(|l| l.split("@name").nth(1))
 		.map(|n| n.trim().to_owned())
 		.unwrap_or_else(|| stem.clone());
-	let converted = bd_css::convert::convert_with(&css, &name, radius);
+	let converted = bd_css::convert::convert_theme(&css, &name, radius, panels);
 	let target = out.unwrap_or_else(|| input.with_file_name(format!("{stem}.native.theme.css")));
 	if let Err(e) = std::fs::write(&target, &converted.css) {
 		eprintln!("{}: {e}", Path::new(&target).display());

@@ -1,0 +1,42 @@
+/**
+ * @name Midnight (native)
+ * @description Phoenix adaptation of refact0r's Midnight 2.1.1.
+ * @source https://github.com/refact0r/midnight-discord
+ */
+
+@media (platform: desktop) {
+	.theme-dark {
+		--bg-1: #2b303b;
+		--bg-2: #23262f;
+		--bg-3: #1c2026;
+		--bg-4: #16181d;
+		--half-gap: 6px;
+		--radius: 12px;
+		--accent: #38a0b9;
+	}
+
+	#root, #titlebar, #bg-tertiary { background-color: var(--bg-3); }
+	#sidebar-nav, #members-list, #chat-messages-section { background-color: var(--bg-4); }
+	#server-rail, #sidebar-panel, #members-panel, #chat-panel, #channel-header {
+		background-color: var(--bg-4);
+		border-radius: var(--radius);
+		margin: var(--half-gap);
+	}
+	#server-rail { padding-top: var(--half-gap); }
+	#friends-main { padding: var(--half-gap); }
+	#friends-list { margin-right: var(--half-gap); }
+	#sidebar-panel, #members-panel { padding: 0 4px; }
+	#channel-header { margin-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+	#chat-panel, #members-panel { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+	#bg-primary, #bg-profile, #user-panels, #composer-edge { background-color: var(--bg-4); }
+	#bg-secondary, #bg-profile-card, #composer-field { background-color: var(--bg-3); }
+	#user-panels, #composer-edge, #composer-field { border-radius: var(--radius); }
+	#bg-menu, #bg-floating, #profile-backdrop { background-color: var(--bg-2); }
+	#scrollbar, #divider { background-color: var(--bg-1); }
+	#text { color: #8593ad; }
+	#text-muted { color: #576175; }
+	#ch-wrap:hover, #overlay, #overlay-light { background-color: rgba(83, 96, 121, 0.1); }
+	#ch-wrap:selected { background-color: rgba(83, 96, 121, 0.2); }
+	#accent, #accent-soft, #mention-bar { background-color: var(--accent); }
+	#mention { background-color: rgba(70, 177, 201, 0.1); }
+}

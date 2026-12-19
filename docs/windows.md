@@ -125,7 +125,7 @@ Web themes such as ClearVision and Discord+ target Discord's DOM, which Phoenix 
 
 ### Rounded panels
 
-`border-radius` on a surface id (`#sidebar-nav`, `#members-list`, `#chat-messages-section`, ...) rounds that panel's quad; the window colour shows in the corners. Nocturne uses 12px on the sidebar, members list and chat. Phoenix draws the channel header into the chat quad, so it can't be coloured separately.
+`border-radius` on a surface id (`#sidebar-nav`, `#members-list`, `#chat-messages-section`, ...) rounds that panel's quad; the window colour shows in the corners. Nocturne uses 12px on the sidebar, members list and chat. Phoenix draws the channel header into the chat quad. Wallpaper themes can paint a separate `#channel-header` backdrop.
 
 `border` (`border-color` + `border-width`, top edge for all four) works the same way on surface ids and rows.
 
@@ -187,3 +187,195 @@ Findings:
 - Untried: compositing the picture in a shader at the root quad.
 
 Treat the background as experimental: idle is mostly right, hover redraws glitch. `themes/clearvision-background.native.theme.css` combines the ClearVision palette with the translucent panels.
+
+### Partial redraw regression test
+
+The saved Phoenix trace from shots26, frame 9, shows one 1504×1024 texture receiving three disjoint clips. The old per-texture flag skipped the second and third background copies. The renderer now tracks coverage per target between draw-constant uploads. It copies only uncovered pixels and ignores empty clips. Run `cargo test -p runtime-windows --lib damage` to check coverage, signed offsets and clipping.
+
+Phoenix packs damage rectangles into textures that can be larger or smaller than the window. On x64 2.0.101321 the 48-byte draw constants contain target dimensions as floats at bytes 16 and 20 and what appears to be a pair of signed 16-bit offsets at byte 40 (x low, y high). Add those offsets to the texture scissor to locate the source in the window-sized image. For example, shots31 maps (1, 1) to (0, 0) with `0xffffffff`; shots39 maps (65, 1) to (1230, 533) with `0x0214048d`. The layout is inferred, not a stable API.
+
+Windows x64 check (2026-12-13): the MSVC release runtime built and all three damage tests passed. The Phoenix profile's background and sole theme matched the repository's ClearVision sapphire JPEG and background CSS by SHA-256. All 375 recorded draws with viewport data in shots26, shots36 and shots39 had viewport origin (0, 0), so the viewport alone cannot recover a packed region's screen offset.
+
+Live Phoenix 2.0.101321, Friends view: the runtime loaded the 1920×1080 sapphire JPEG. For a 1280×800 root, the log reported paints on 1312×832 and 1216×768 targets (format 87). Neither proves the image reached the displayed surface. The sidebar was flat light gray before hovering; the main area was dark with no recognizable image. A server tooltip appeared and cleared. A DM row label became readable on hover and disappeared on leave. Scrolling the activity panel briefly exposed a gray strip. No server channel was opened. The coverage fix alone is insufficient.
+
+Retest: window-relative sampling restored the sapphire image across Friends, including after server tooltip hover, DM row hover/leave and Online → All → Online. Scrolling Active Now down and back still left a large gray block. After resetting coverage on each 48-byte upload instead of waiting for a root quad, the same scroll sequence, hovers and tab switches showed no large gray block. A short bright strip behind changing status text appeared and cleared on a later redraw. Check whether these small updates omit the shading pass. Server channel navigation and other window sizes remain unverified.
+
+### Hover trails and root shading
+
+Rapid movement left bright rectangular trails even though individual hover checks looked clean. At the same Friends list position, two captures averaged RGB (34, 50, 89) and (57, 84, 148); the scaled sapphire JPEG measured (57, 83, 147). The bright region had the correct image coordinates but lacked the 40% black shade. This also occurred on channel and member rows.
+
+When a wallpaper is loaded and the theme specifies translucent black on `#root`, the runtime now bakes that shade into the window-sized texture. The cache key includes the shade. Matching black panel and base palette fills skip the duplicate shading; distinct colors, other opacities, overlays and borders remain separate. The Friends retest used immediate captures on adjacent rows and scrolled the list down and back. No bright bands appeared in those samples. This is not a continuous physical cursor sweep or a server-channel retest. Run `cargo test -p runtime-windows --lib background::tests` for the pixel and simulated row-damage cases.
+
+### Transparent hover layers (2026-12-13)
+
+The wallpaper copy ran even for blended overlay draws. A tooltip could therefore replace transparent margins with opaque wallpaper, hiding avatars or labels underneath. Restricting copies to inferred root batches alone left black rectangles on partial Friends and Active Now updates. In one diagnostic sample, all 75 inferred root batches had blending disabled, but nine other unblended draws had no inferred root. Server tooltip animation draws were blended.
+
+The runtime now checks the original blend state before copying. Blended draws keep their existing content and never seed wallpaper coverage. Unblended draws still use the window-relative damage path, including partial updates without a root. This is a renderer-specific heuristic, not a guaranteed layer identifier.
+
+Phoenix x64 2.0.101321, ClearVision sapphire: the sampled DM avatar stayed visible, the Active Now card returned to its idle shade on leave, and server and Shop tooltips showed no surrounding rectangular cutout. The first Friends row returned intact after dismissal. Discrete pointer moves and snapshots cannot exclude single-frame flicker during continuous mouse movement. Server channel views and click transitions were not retested in this pass.
+
+### Blended partial redraws and menus
+
+The blanket blended-draw exclusion above left a reproducible 40×40 white square behind a hovered DM avatar. The trace alternated between a 38×38 blended sprite starting at (0, 0) in a 64×64 texture and a blended window update at (1, 1) or (43, 1) in a 1312×896 atlas. Both used the same scale. The first draw after each 48-byte upload can now seed the wallpaper even with blending enabled if the scissor has padding on all four sides. Origin-aligned sprites and tooltip layers stay transparent. This padding distinction is inferred, not a renderer contract.
+
+Repeating the same first-to-lower DM row transition on the release build showed the avatar without the white square. The two-row white strip during rapid continuous motion was not independently reproduced. The ClearVision background theme now supplies translucent navy for both menu and floating tokens; user and server context menus were visually checked in Phoenix. Runtime tests: 11 passed, one ignored.
+
+### ClearVision panel contrast and composer
+
+The native sapphire theme uses a 40% black wallpaper dim. The sidebar, chat and member panels add 50%, 40% and 30% black respectively (70%, 64% and 58% total dim). The runtime bakes rectangular panel shades into the window-sized image, using the member region instead of stacking it on top of chat. The texture key includes panel bounds and opacity so partial updates reuse the same contrast. These are native approximations, not a DOM cascade.
+
+On the compact layout, the sidebar is 302 px wide and chat begins at x=375. The 58 px composer edge starts at x=383 and the inset 56 px field at x=384. The old x=430–450 check missed both. The theme sets a dark translucent edge and a 5% white field. Friends panel shading was verified in Phoenix; composer geometry was tested against recorded compact and wide layouts, not visually checked in a live channel.
+
+### Solid controls and floating surfaces
+
+ClearVision now keeps wallpaper dimming on the window and structural panels only. The composer, user panel, settings surfaces, picker bodies, menus and profile backdrop have opaque fills. The 300 px profile backdrop is identified by its original 60% black fill and height; this is a heuristic. Popup fades no longer use duplicate panel suppression. Floating and menu fills cannot become structural panels: a pinned-messages popup at (662, 81), 420×683, previously matched the member column. Only the native hover tint qualifies for channel-row handling.
+
+Windows release check: 15 tests passed, one ignored. Tests cover recorded bounds and computed CSS, not rendered animation frames. The bottom user panel and server right-click menu were visually checked in Friends. Composer alpha was confirmed by the runtime log. Still check a cold profile open, settings, server header dropdown, attachment menu, GIF, emoji and game pickers, and pinned messages in a live channel. Check both first open and scroll/hover without selecting or sending content.
+
+### Hover discovery (Phoenix x64 2.0.101321, 2026-12-13)
+
+Set `BD_HOVER_LOG` to a new local file in the isolated test runtime's environment before startup. Do not enable pixel dumps. The optional trace records microseconds since initialization, quad uploads, overlay geometry and opacity, blend descriptors, damage, layout decisions, texture rebuilds and copies. It does not record chat text, pixels or cursor coordinates. The queue is bounded and may drop events under load; tracing stops after ten minutes or 100,000 lines. Use a fresh path for each run.
+
+Reproduce on the compact layout: enter and leave a DM row, move between adjacent text channels, then cross from a channel to its server icon and back to empty sidebar space. Check that the avatar remains visible, the tooltip clears, and `layout` and `rebuild` do not follow a small `pass`. Repeat with continuous fast motion. `copy` marks the start of issuing copies, not GPU completion or presentation.
+
+The channel-to-server transition omitted the member panel from the upload even though the sidebar damage was only `[65, 32, 376, 873]`. The gap between `pass` and `copy` was 121,884 µs. Panel changes now require damage covering the old and new bounds, or a full redraw. In the retest the same transition logged `layout-retained` and a 6 µs gap. The only two rebuilds in that sample were full-window Friends and server layouts. This comparison is not a frame-time benchmark.
+
+Opaque wallpaper draws now use source-alpha blending rather than inheriting the last enabled state, which could be dual-source text blending. Restoration belongs to the individual draw. Duplicate suppression is local to structural fills in an upload, not animated overlay tokens. The compact 286×32 channel overlay retained native alpha 0.12156863 on hover and 0.2 when selected. The wider CSS row path scales fades instead of discarding them when the pointer leaves.
+
+The sampled DM avatar and channel text remained visible, and the server tooltip cleared. Discrete cursor moves and synthetic fade tests cannot certify every presented frame during a fast sweep.
+
+### Discord+ panel separation (Phoenix x64 2.0.101321)
+
+Use `themes/discordplus-background.native.theme.css` with `BD_BACKGROUND` pointing to a local Moonlit Dusk image (not bundled). The theme makes the root and native structural fills transparent. The wallpaper renderer composites `#titlebar`, `#server-rail`, `#sidebar-panel`, `#channel-header`, `#chat-panel` and `#members-panel` once per cached layout. Each accepts a background colour including alpha, uniform corner radius and inset margins. Adjacent 5px insets expose 10px of unshaded wallpaper.
+
+For conversion, add `--panels` to `theme-convert` and supply the wallpaper separately. The default remains palette-only. The opt-in mode needs a primary or secondary colour. It accepts nonnegative pixel values for `--panel-gap`, `--app-padding`, `--panel-padding`, `--panel-radius` and a unitless `--panel-opacity` from 0 to 1. Discord+ aliases are `--dplus-spacing-ui`, `--dplus-spacing-app`, `--dplus-radius-ui`, and `--dplus-background-color-alpha`. Explicit `--radius` wins. Without an opacity override the panel retains its source alpha. Check the conversion report and edit the emitted selectors for per-panel control; arbitrary DOM rules and layout are not translated.
+
+Server rail, sidebar, chat and member/activity list masks intersect their measured column with CSS margin and then padding. Scoped quads (including gradients), text, shadows and images use those clips. A chat-width gradient anchored at the chat's left edge can also have a window-wide mask; it stops at the composer gutter. The rail shifts small items toward the inset column center. Title-bar padding constrains small icons within their existing masks. Backdrops accept individual corner radii so adjoining surfaces can meet flush. These are paint-time adjustments after GPUI layout, not native reflow: wrapping, hit targets and scroll extents stay native. Large insets can cut off controls.
+
+The member column marks the bottom of the header when present; otherwise the compact layout falls back to 49px below the sidebar top. Streamer Mode shifts structural origins by 37px. Partial repaints retain the previous control boundaries. The composer edge is hollow: set both `#composer-edge` and `#composer-field`. `#mention` margins inset the native highlight without moving its damage clips. `#mention-bar` also covers the darker 2px gold stripe.
+
+The Discord+ sample uses separate `#message-card` backgrounds for detected message groups. Remove that rule to use a continuous `#chat-panel`. When the composer is measured, its animated width drives the chat/member boundary even when the member list already reports its final position. Chat viewport masks use their signed origin; smaller masks are not clipped a second time as screen coordinates.
+
+The desktop rule controls opacity, corner rounding, spacing and the distance above the avatar or reply anchor:
+
+```css
+#message-card {
+	background-color: rgba(31, 10, 24, 0.8);
+	border-radius: var(--half-gap);
+	margin: 0 var(--half-gap) var(--half-gap);
+	padding-top: var(--app-padding);
+}
+```
+
+### Native GPUI layout (source builds only)
+
+With `runtime-windows` feature `native-gpui`, call `refresh_themes()` at startup and on stylesheet changes, then rebuild affected views. Wrap each freshly built `Element + Styled` with `themed_element(element, state)` when adding it to its parent. The wrapper receives GPUI's `GlobalElementId` in `Element::request_layout`, updates the inner style before child measurement and forwards the original identity, accessibility methods and frame state. It creates no extra layout box. It does not recursively wrap descendants. GPUI's `accessibility_id` sets a separate author ID, not a layout selector. Do not infer a selector from UI Automation alone.
+
+If the host needs an explicit semantic alias instead, use `apply_native_layout(element, id, state, window)` with the ID without `#` and the CSS state bits. The Windows cascade evaluates a node under `.theme-dark` using the window viewport and scale. Layout-only rules do not need a background colour. For a caller with an existing computed style, use `bd_ui_gpui::apply_layout` directly.
+
+The adapter refines sizes, margins, padding, gaps, display, flex direction, grow/shrink/basis and common alignment values before GPUI requests layout. Unspecified fields stay native. Percentages stay relative; mixed percentage and pixel lengths are skipped. This is not a full DOM or a replacement for the host's element identity mapping.
+
+For a source host that already resolved `gpui::Style`, call `refine_native_layout(&mut style, global_id, state, window)` once before `window.request_layout(style, children, cx)` instead of applying builder styles. Keep the same refined style for prepaint. This uses the named segments of GPUI's `GlobalElementId` as a CSS ancestor chain under `.theme-dark`. Named integers use their label, not the instance number. Missing IDs and unnamed leaves are skipped. These are ID scopes, not necessarily direct visual parents. Only the leaf gets the supplied state bits. The test passes existing child layout IDs through GPUI at two widths and verifies ancestor-scoped padding, inherited variables, native height and anonymous-child isolation.
+
+Run `cargo test --locked -p ui-gpui --lib` for GPUI prepaint bounds at different widths and `cargo test --locked -p runtime-windows --lib --features native-gpui-tests` for the Windows cascade and simulated clicks in GPUI's test window. These tests use `gpui-pre` 0.3.15, not Discord. The isolated Windows 2.0.101321 executable had no exported layout entry point or adjacent PDB. The default DLL does not include GPUI, and enabling the feature alone does not connect the installed client to this Rust API.
+
+#### Checking a Phoenix build against GPUI source
+
+Run `py -3 scripts/locate-phoenix-win-function.py Discord.exe --layout-source path/to/gpui-pre/src/taffy.rs` offline. It compares Rust source-location records for the vendored file with `expect` sites. It recognizes both `gpui-pre/src` and `gpui/src` under the Windows x64 file's `external/` source prefix in `.rdata`. Missing records are inconclusive.
+
+On 2026-12-19 the Windows x64 stable manifest served 2.0.101989 (executable SHA-256 `12419BC30B7ED74ED5D02DBBF6DA0A9AE6DF7266C8D2153A9C93F461B2737085`). The vendor path changed to `gpui/src`. Ten distinct Taffy source locations were found. None matched the same line and column in gpui-pre 0.3.15. Both `user-panels-host` and `user-panels-card` occur in one builder. Their correspondence to the accessibility group remains unresolved.
+
+The Windows inspector connected to this build via `--pid` and an empty plugin profile. Under **Native views**, expand **Accessibility layout** to inspect the available panel geometry. Three consecutive snapshots of the 1473×874 content pane returned `user-panels` at x=8, y=808, width=354, height=58. These rows have synthetic inspector keys and content-relative physical pixel coordinates. The Windows server advertises `renderer: false`, so native style inspection and live CSS editing remain unavailable.
+
+For isolated 2.0.101321 (SHA-256 `FAC6BD3E5632A0A7F4CD810A9B1DB23590EDA81123A78BDD0446C4794746D1BC`), the CodeView entry names `discord-desktop.pdb`, GUID `986811C1-D255-0AB4-4C4C-44205044422E`, age 1. No matching local symbols were found. The common Taffy error string has 22 referring functions. The unique parent-origin error belongs to bounds lookup, too late to change layout.
+
+Observed `taffy.rs` locations: `89:18` once, `121:14` four times and `391:22` once. None is an exact `expect` match in 0.3.15. The columns resemble 0.3.14's ordinary request (`74:18` or `80:18`), measured request (`105:14`) and bounds lookup (`373:22`), respectively. These are hypotheses: the offsets differ, column 14 is also used during compute, and the records do not identify a callable function or its arguments. Do not bind a Rust function pointer from these matches. A matching source build or symbols and a verified mapping from element IDs to pre-layout styles are still needed.
+
+The upstream 0.3.14 and 0.3.15 `Div` request paths both have the global ID before handing the style and child IDs to `Window::request_layout`. That window method does not receive an explicit semantic ID. The lower Taffy signatures differ: 0.3.14 takes `Style` by value; 0.3.15 adds a scope hash and borrows the style. A shared error column cannot distinguish those interfaces.
+
+Run `py -3 scripts/locate-phoenix-win-function.py Discord.exe --layout-callers 89:18` on this build to trace the exact Rust source-location record and candidate direct calls. The scanner finds byte patterns. Disassemble from the containing function boundary to confirm each instruction. In 2.0.101321 the record has one reference in the function at RVA `0x9d84770`. That function branches on the child count and constructs a Taffy node. The caller at `0x9aa5e10` collects 8-byte child layout IDs, reads rem and scale from the window and calls that function at `0x9aa600f`. This is consistent with the slice-iterator path through `Window::request_layout`. Other callers bypass that specialization.
+
+The user panel builder uses `user-panels-card` and `user-panels-host` in 16-byte name values. The latter is stored through a builder helper at RVA `0x9a43900`. The two names share a prefix with the live UI Automation ID `user-panels`. The machine-code references do not establish which request carries either ID or the full GPUI ancestor path. A Windows binding still needs to verify the identity and style together at the native request before writing overrides.
+
+The isolated app was relaunched on 2026-12-15. The first 32 loaded bytes matched the disk image at each of the window request, Taffy request and panel ID builder RVAs. The read-only launcher measured a 1473×874 content pane and `user-panels` at `[8, 808, 362, 866]` in Friends. Execution of those routines and CSS reflow remain unverified.
+
+In the same isolated executable, four geometry-derived panel names (`titlebar`, `sidebar-panel`, `members-panel`, `composer-edge`) were absent as literal UTF-8 byte sequences. The other four occurred as substrings, including `server-rail-top` and `app-channel-chat-panel-overflow`. This neither rules out dynamically constructed names nor proves that a substring is a real panel ID. Do not assume the paint selectors are native IDs or apply prefix matches to descendants.
+
+On 2.0.101989 the five source references at `373:40`, `387:50`, `395:44`, `411:50` and `417:20` share one function (RVA `0xcfa5f40`). The `350:39` record appears across 20 functions. The shared function is consistent with layout cache management. Neither gpui-pre 0.3.15 nor 0.3.16 matches these source positions. A cache scope can contain multiple requests, including anonymous children. Treating every request in a scope as its named parent would apply padding repeatedly.
+
+### Same-request check on Windows x64 2.0.101989
+
+On 2026-12-19 the isolated Friends view produced three requests with the same `friends-main` scope hash and distinct style addresses. Their child counts were 0, 3 and 2. The element's own string ID at the computed style handoff identified the two-child request. A separate trace of `friends-list` identified a three-child request. Both comparisons matched all 79 eight-byte words of the computed style on two runs each.
+
+At RVA `0xb8899bc` the element in R13 carries a string ID and R8 points to a computed style followed by request state. The ordinary path copies 0x290 bytes, processes children, then copies 0x278 bytes for layout. The diagnostic checks the original stack frame and both return sites at `0xcfa8c50` before comparing those 0x278 bytes. Returning from the original call invalidates the candidate. A pointer match or the next chronological request alone would be insufficient.
+
+To reproduce, use an isolated Friends window and verify its PID, image path and current module base. Run `py -3 scripts/verify-phoenix-layout.py IMAGE BASE friends-main` or substitute `friends-list`. Save stdout as ASCII and run the command file in a dedicated CDB session attached to that PID. The file assumes default hexadecimal radix, clears all breakpoints and detaches. Allow the debugger to detach normally. The sample limit counts calls, so an idle client may need a redraw. Two earlier diagnostic sessions ended with client status `0xC000041D`. The final bounded comparisons detached cleanly.
+
+The read-only check now reports fractional width and height after an exact style match. It does not establish the user-panel IDs, full GlobalElementId ancestry or measured layout path.
+
+### Live percentage reflow on 2.0.101989
+
+The CSS example resolves an isolated ID selector through the project cascade. Run `cargo run --locked -p css --example layout-percent -- friends-main probe.css` with a local stylesheet. It prints fractions for percentage dimensions. It does not attach to Phoenix.
+
+On the verified x64 build, width and height start at style offsets 0x1d8 and 0x1e0. A 32-bit tag of 2 precedes a single-precision fraction. Both were 1.0 on the Friends container. A separate bounded CDB experiment temporarily applied the CSS result to the computed style on repeated matching requests before layout. A single-frame change was too brief to verify visually.
+
+| Rule on `#friends-main` | Observed geometry in the 1473×874 content pane |
+|---|---|
+| `width: 75%` | Active Now divider moved from x≈1114 to x≈838. Search and row controls followed. The sidebar stayed fixed. |
+| `height: 20%` | Content ended around y=200, consistent with 32 + 0.20 × 842. Width returned to baseline. |
+
+After detach the original geometry returned and a fresh trace showed both fractions at 1.0. The debugger experiment was temporary. Never reuse these offsets across builds.
+
+### Opt-in native layout runtime
+
+Build with `cargo build --locked --release -p runtime-windows --features phoenix-layout`. The adapter requires the exact x64 image hash above and a `bd-layout-themes` directory beside the isolated Phoenix executable. Put the native stylesheet there before loading the runtime. Both painting and layout use this directory while the adapter is active. The default build leaves this experimental path disabled.
+
+The adapter applies sparse CSS overrides at style computation. It resolves the GPUI ID stack under a synthetic dark root, checking that the final scope matches the element's own ID. Unrecognized scopes remain unnamed nodes so child selectors cannot jump across them. This is the identity stack, not a DOM with anonymous visual elements or siblings. Interaction states and viewport-dependent lengths remain unsupported here. Supported lengths are px, rem and percentages, plus auto where applicable.
+
+An indexed row matches `#row[data-index="9"]` and `[data-id="row-9"]`. A named child matches its label and can be qualified with `[data-parent-id="3"]`. Numeric IDs expose both data attributes. Names may be inline, static or heap-backed. The adapter limits names to 128 bytes, stack depth to 128 and nested child decoding to eight parent links. It caches up to 2048 paths per thread and invalidates on stylesheet changes. Dynamic values stay out of diagnostic logs.
+
+Live x64 check on 2026-12-19 matched `#friends-main #friends-list` at depth 14 and `[data-index]` at several depths. Temporary rules were removed. The renderer accepts both 48-byte and 64-byte draw constants. With the latter, ClearVision's sapphire image and 40% dim were visible in Friends after navigation. BetterDirect member visibility, pins, emoji and GIF pickers and the DM profile were checked through accessibility. Individual animation frames were not checked. Selecting Appearance via accessibility returned to Friends, so that panel remains unverified.
+
+The live Friends test with Midnight on 2026-12-19 moved the search box 12 pixels on each axis when padding changed from 6 to 18 pixels. A 16-pixel row gap moved it down 16 pixels. A combined margin, flex and maximum-width test narrowed the list. Reversing the column moved the Friends header to the bottom and removing the rule restored it. These tests do not independently verify every property, panel or selector. Transparent sidebar surfaces exposed white areas, so Midnight uses its dark panel fill there.
+
+The first combined test exited during D3D initialization after two relocation failures. The allocator now checks distance before sharing an arena across modules. The final release run loaded both paths. The local GPUI crate agrees on style size and length offsets but its display, direction and alignment offsets differ by two bytes. Run `cargo test --locked -p runtime-windows --features phoenix-layout,native-gpui-tests --lib` for the typed checks and verify geometry independently on the client.
+
+The source GPUI regression in `check_scoped_reflow` uses identical leaf names and accessibility IDs under two distinct parent IDs. It verifies child bounds after reordering the parents, replacing a scoped rule and removing the stylesheet. This runs in the GPUI test window. Establishing the relationship in the installed client requires an observation of the full element ID, the associated style and the returned layout ID during one request.
+
+### Live accessibility layout check
+
+Run `BetterDiscord.exe --pid <Phoenix PID> --layout-controls` against one visible Phoenix window. This read-only launcher mode needs no DLL, symbols or cursor movement. It requests UI Automation process IDs, control types, bounds and automation IDs, not names, text or values. Only allowlisted IDs are printed. Coordinates are physical pixel edges relative to the enclosing content pane, not the outer window frame. Compare snapshots after transitions settle. A `candidate` is an accessibility match, not a GPUI layout ID. Ambiguous documents or composers suppress chat-dependent results.
+
+Live Windows 2.0.101321, 2026-12-14, isolated client, native Friends and BetterDirect, 1473×874 content inside a 1489×882 window. The content origin was 8 px inside the window on the left. With members shown, the document was `[370,82,1208,824]`, the `chat-composer` edit `[442,809,985,865]`, and the right group/list `[1209,82,1473,874]`. With members hidden, the document and edit right edges increased to 1473 and 1250 respectively and the right list disappeared. Both returned to their original bounds on restoration. The header group `[370,33,1473,82]` and `user-panels` `[8,808,362,866]` did not move. Friends matched only the user panel, not a chat or members list. The edit overlaps the document vertically; it is not the whole composer backdrop. `sidebar-channel` was shared by several links and a button, so it is not a unique row identifier.
+
+This verifies the visible layout relationships only. The accessibility provider does not establish that its IDs equal GPUI IDs or expose the associated pre-layout style. The check did not run theme overrides or validate an animated intermediate frame.
+
+### Windows panel layout trace
+
+Set `BD_LAYOUT_TRACE=1` and `BD_HOVER_LOG` to a new log path before starting Phoenix with the runtime. On complete redraws with changed panel geometry or theme edits, a worker runs the portable UI layout engine against the active stylesheets. `reflow` records native edges (left, top, right, bottom) and proposed panel/content boxes (x, y, width, height). It does not read message text. No theme-specific dimensions are required.
+
+The model places the title above a workspace with navigation and main columns. The rail and sidebar share a user footer. The header spans chat and optional members; only chat reserves the composer. Measured sizes are base CSS; theme width, margin, padding, gap and flex rules participate in layout. The content boxes are placeholders, not captured GPUI descendants. Tests use synthetic text to check wrapping and the portable UI's hit testing.
+
+This is a comparison path, not a live replacement for Phoenix layout. D3D uploads arrive after GPUI measures text, computes scroll limits and registers hits. Applying the proposed positions only to those uploads would leave clicks at the old coordinates. Windows still needs a verified mapping of native elements to their layout requests before applying overrides there. Do not apply both native and paint-time insets to the same element.
+
+### Native scroll synchronization
+
+Start Phoenix with `BetterDiscord.exe --start --runtime` or `--launch --runtime` after installing the theme. If a `*.theme.css` file contains `#message-card`, the launcher sets `DISCORD_GPUI_DAMAGE=0` on the child process unless the caller already set it. This requests full native frames, not a separate animation timer. The renderer can then repaint all gaps from the current sprite positions before drawing the corresponding text. Full redraws can cost more GPU time, including outside chat. Detection is a literal startup scan, not a CSS cascade. Restart after adding the first card theme. Attaching with `--pid` cannot change a running client's startup environment.
+
+On isolated Phoenix x64 2.0.101321 (2026-12-14), all 1,245 sampled wallpaper copies with the setting covered the window. This is an internal Phoenix option; recheck on updates. With `BD_HOVER_LOG` enabled before startup, scroll in both directions and check that `copy` spans the window on every `message groups` change without `card refresh`. The full-frame test checks three gaps at both edges and the center through a direction reversal. The initial live trace did not include a chat scroll; visual confirmation remains pending.
+
+### Partial redraw fallback
+
+Cards composite from a clean wallpaper crop. Stationary native mentions take precedence over avatar and reply anchors; translated masks use local sprite positions instead. In BetterDirect on Phoenix 2.0.101321, reverse scrolling repainted a middle row only to x=957 while the themed card reached x=1101. Do not widen copies outside the native scissor: adjacent packed regions can be unrelated.
+
+On a translated frame with changed avatar positions, update the wallpaper source before copying the first chat strip. Keep uncovered dividers pending for later strips at the same avatar positions. Each divider needs one repaint covering its margins and rounded corners. Never expand a packed copy beyond the native scissor. Unpainted edges can still show part of an older gap and adjacent cards can temporarily join. Adjacent messages without separate anchors can also share a card at rest.
+
+Recording review (2026-12-14): separators visible at 3.975 s disappeared by 3.992 s and returned by 4.117 s. Missing body lines at 4.250 s returned by 4.317 s. Nested glyph masks now require a matching bottom from an unshifted viewport in the same batch before trimming. In BetterDirect, rendering every separator regardless of damage produced repeated stripes on both edges during a short scroll. That experiment was discarded. Split-strip recovery is unit tested, not a verified fix for frames without full-width damage.
+
+A complete repaint cancels pending repair. Otherwise, after 35 ms without another anchor change, a worker sends Phoenix a pair of WM_SIZE notifications (one logical pixel narrower, then actual client size). This does not move the window. An unchanged size alone did not invalidate the cached scene. Avoid periodic size messages: intermediate widths sometimes reached the renderer. This is a workaround, not a frame-synchronous scroll layer.
+
+Live check (2026-12-14): tested BetterDirect with Discord+ using -100, -375, then +500. Four, seven and three cards respectively aligned after settling. The short-scroll capture during motion still showed a stale right-hand divider segment beyond the text damage. Wide nested text masks crossing the composer now stop at the chat panel inset. A durable animation fix needs to include card bounds in native damage before packing or composite the cards separately from retained text.
+
+Live check (2026-12-13): text could still reach the composer gutter during scroll. With members hidden, a mask spanning the header and footer can be as wide as chat. Treating it as a scrolling viewport clipped the composer. The runtime now excludes those masks and checks the original primitive's horizontal extent before applying column clips to split overlay fragments.
+
+On retest, the composer icons remained visible with members hidden, the profile covered the input, and search stayed inside the header. The Friends footer gutter was clear. BetterDirect and Hide Member List tooltips crossed column boundaries intact. The voice-participant tooltip and individual frames during the slide remain unverified. Regression tests cover split masks, repeated clipping, split damage and composer-driven widths, not presentation.

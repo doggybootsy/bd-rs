@@ -11,6 +11,8 @@
 
 pub use gpui;
 pub use gpui_platform;
+mod layout;
+pub use layout::{apply_layout, refine_layout, set_layout};
 
 use bd_ui::render::Font as UiFont;
 use bd_ui::{El, Modifiers, PaintOp, Rect, TextMeasure, Ui};

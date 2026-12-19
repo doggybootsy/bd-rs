@@ -1,0 +1,109 @@
+/**
+ * @name Discord+ with Moonlit Dusk (native)
+ * @description Discord+ dark palette with separate panels over Moonlit Dusk.
+ */
+
+@media (platform: desktop) {
+	.theme-dark {
+		--panel-radius: 10px;
+		--app-padding: 10px;
+		--half-gap: 5px;
+		--panel-padding: 4px;
+	}
+
+	#root,
+	#sidebar-nav,
+	#members-list,
+	#chat-messages-section {
+		background-color: rgba(0, 0, 0, 0);
+	}
+
+	#titlebar,
+	#server-rail,
+	#sidebar-panel,
+	#channel-header,
+	#members-panel {
+		background-color: rgba(10, 4, 9, 0.8);
+		border-radius: var(--panel-radius);
+	}
+
+	#titlebar { margin: var(--half-gap) var(--half-gap) 0; padding: var(--panel-padding) var(--app-padding); }
+	#server-rail { margin: var(--half-gap) var(--half-gap) var(--app-padding); padding-top: var(--panel-padding); }
+	#sidebar-panel { margin: var(--half-gap) var(--half-gap) var(--app-padding); padding: 0 var(--panel-padding); }
+	#channel-header {
+		margin: var(--half-gap) var(--half-gap) 0 var(--half-gap);
+		border-bottom-right-radius: 0;
+	}
+	#members-panel {
+		margin: 0 var(--half-gap) var(--app-padding) var(--half-gap);
+		padding: 0 var(--panel-padding) var(--panel-padding);
+		border-top-left-radius: 0;
+		border-top-right-radius: 0;
+	}
+
+	#message-card {
+		background-color: rgba(31, 10, 24, 0.8);
+		border-radius: var(--half-gap);
+		margin: 0 var(--half-gap) var(--half-gap);
+		padding-top: var(--app-padding);
+	}
+
+	#chat-panel {
+		background-color: rgba(31, 10, 24, 0.8);
+		border-radius: var(--panel-radius);
+		margin: 0 var(--half-gap) var(--app-padding);
+	}
+
+	#bg-tertiary {
+		background-color: #14060f;
+	}
+
+	#bg-primary {
+		background-color: #1f0a18;
+	}
+
+	#bg-secondary,
+	#bg-profile {
+		background-color: #2e0f24;
+	}
+
+	#user-panels {
+		background-color: #200b16;
+		border-radius: 10px;
+	}
+
+	#composer-edge,
+	#composer-field {
+		background-color: #2b0e21;
+		border-radius: 10px;
+	}
+
+	#bg-floating,
+	#bg-menu,
+	#profile-backdrop,
+	#bg-profile-card,
+	#scrollbar {
+		background-color: #3c152f;
+	}
+
+	#text { color: #f2eef1; }
+	#text-muted { color: #998f9c; }
+	#mention {
+		background-color: rgba(250, 166, 26, 0.20);
+		border-radius: 10px;
+		margin: 24px 16px 0 72px;
+	}
+	#mention-bar { background-color: rgba(0, 0, 0, 0); }
+
+	#ch-wrap:hover,
+	#ch-wrap:selected,
+	#overlay,
+	#overlay-light {
+		background-color: #a397a1;
+	}
+
+	#accent,
+	#accent-soft {
+		background-color: #7e205f;
+	}
+}
