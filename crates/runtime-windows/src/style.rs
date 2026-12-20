@@ -438,18 +438,55 @@ fn discordplus_separates_panels_from_wallpaper() {
 static LIVE_CSS: Mutex<String> = Mutex::new(String::new());
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
-pub(super) fn settings_sheets() -> Option<[String; 3]> {
- let guard = STYLER.lock().ok()?;
- let styler = guard.as_ref()?;
- let mut theme = String::from(BRIDGE);
- let mut custom = String::new();
- for sheet in &styler.sheets {
-  let dest = if sheet.path.file_name()?.to_str()? == "custom.css" { &mut custom } else { &mut theme };
-  dest.push('\n');
-  dest.push_str(&sheet.css);
- }
- if styler.fallback.is_some() { theme.push('\n'); theme.push_str(BUNDLED); }
- Some([theme, custom, LIVE_CSS.lock().ok()?.clone()])
+fn settings_palette(engine: &StyleEngine) -> String {
+	use std::fmt::Write;
+	// Same background roles as Discord's own settings surfaces. Leave
+	// explicit sheet and custom CSS declarations at their higher origins.
+	let mut vars = String::from(".theme-dark {");
+	for (name, token) in [
+		("bg", "bg-secondary"),
+		("selected", "bg-secondary"),
+		("hover", "bg-secondary"),
+		("field", "bg-primary"),
+		("card", "bg-primary"),
+		("accent", "accent"),
+		("ok", "accent"),
+	] {
+		let css = element_style(engine, [token], 0, None);
+		if let Some(Value::Color(Color::Rgba(c))) = css.get(P::BackgroundColor) {
+			let [r, g, b] = [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8);
+			let _ = write!(vars, "--bd-{name}:rgba({r},{g},{b},{});", c.a);
+		}
+	}
+	vars.push('}');
+	vars
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(super) fn settings_sheets() -> Option<[String; 4]> {
+	let guard = STYLER.lock().ok()?;
+	let styler = guard.as_ref()?;
+	let mut theme = String::from(BRIDGE);
+	let mut custom = String::new();
+	for sheet in &styler.sheets {
+		let dest = if sheet.path.file_name()?.to_str()? == "custom.css" {
+			&mut custom
+		} else {
+			&mut theme
+		};
+		dest.push('\n');
+		dest.push_str(&sheet.css);
+	}
+	if styler.fallback.is_some() {
+		theme.push('\n');
+		theme.push_str(BUNDLED);
+	}
+	Some([
+		settings_palette(&styler.engine),
+		theme,
+		custom,
+		LIVE_CSS.lock().ok()?.clone(),
+	])
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
@@ -471,12 +508,6 @@ pub(super) fn inspector_css(css: &str) -> Result<(), String> {
 pub(super) fn layout_css(path: &[Scope]) -> Option<bd_css::ComputedStyle> {
 	let guard = STYLER.try_lock().ok()?;
 	Some(scoped_style(&guard.as_ref()?.engine, path.iter().cloned(), 0, None))
-}
-
-#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
-pub(super) fn settings_css(path: &[&str], state: u32) -> Option<bd_css::ComputedStyle> {
- let guard = STYLER.try_lock().ok()?;
- Some(element_style(&guard.as_ref()?.engine, path.iter().copied(), state, None))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -642,4 +673,13 @@ fn scoped_anonymous_foregrounds() {
 	let child = |name, anonymous| scoped_style(&engine, [Scope::named(name), Scope { anonymous, ..Default::default() }], 0, None);
 	assert_ne!(child("button", false).get(P::Color), child("button", true).get(P::Color));
 	assert!(child("neighbor", true).get(P::Color).is_none());
+}
+
+#[cfg(all(test,target_arch="x86_64",feature="phoenix-layout"))]
+#[test]
+fn settings_use_clearvision_roles(){
+ let mut engine=new_engine();
+ engine.add_sheet(Origin::Theme,"clearvision",include_str!("../../../themes/clearvision-background.native.theme.css"));
+ let css=settings_palette(&engine);
+ for value in ["--bd-bg:rgba(18,33,57,1)","--bd-card:rgba(11,22,42,1)","--bd-accent:rgba(39,128,230,1)"]{assert!(css.contains(value),"{css}");}
 }

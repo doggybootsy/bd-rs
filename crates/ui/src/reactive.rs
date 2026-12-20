@@ -583,6 +583,28 @@ pub fn take_stale_renders() -> Vec<RenderScope> {
 	with(|s| std::mem::take(&mut s.stale_renders)).into_iter().map(RenderScope).collect()
 }
 
+// Multiple GPUI windows share a reactive runtime on the same thread.
+// Draining another tree's scopes would silently lose its next frame.
+pub(crate) fn take_for_tree(owns: impl Fn(RenderScope) -> bool) -> Vec<RenderScope> {
+	with(|s| {
+		let mut ready = Vec::new();
+		s.stale_renders.retain(|&id| {
+			let scope = RenderScope(id);
+			if owns(scope) {
+				ready.push(scope);
+				false
+			} else {
+				true
+			}
+		});
+		ready
+	})
+}
+
+pub(crate) fn pending_for_tree(owns: impl Fn(RenderScope) -> bool) -> bool {
+	with(|s| !s.pending_effects.is_empty() || s.stale_renders.iter().any(|&id| owns(RenderScope(id))))
+}
+
 pub fn has_pending_work() -> bool {
 	with(|s| !s.stale_renders.is_empty() || !s.pending_effects.is_empty())
 }

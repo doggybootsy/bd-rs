@@ -12,6 +12,20 @@ pub struct Panel {
 	pub error: State<String>,
 	pub narrow: State<bool>,
 }
+impl Panel {
+	fn new() -> Self {
+		Panel {
+			page: State::new(0),
+			draft: State::new(String::new()),
+			original: State::new(None),
+
+			content: State::new(String::new()),
+			model: State::new(Value::Null),
+			error: State::new(String::new()),
+			narrow: State::new(false),
+		}
+	}
+}
 pub const PAGES: [(&str, &str); 3] = [("gear", "Settings"), ("pencil", "Custom CSS"), ("palette", "Themes")];
 pub fn send(op: &str, file: &str) {
 	println!("{}", json!({"op":op,"file":file}));
@@ -67,6 +81,54 @@ pub fn themes(m: Value, query: String, desc: bool, sort: bool) -> Vec<Theme> {
 }
 
 #[cfg(windows)]
+unsafe extern "system" fn sidebar_proc(
+	hwnd: windows_sys::Win32::Foundation::HWND,
+	msg: u32,
+	w: usize,
+	l: isize,
+	id: usize,
+	_: usize,
+) -> isize {
+	use windows_sys::Win32::{
+		Graphics::Gdi::*,
+		UI::{Shell::*, WindowsAndMessaging::*},
+	};
+	unsafe {
+		if msg == WM_APP + 0x3bd {
+			if l == 0 {
+				ShowWindow(hwnd, SW_HIDE);
+				return 0;
+			}
+			let part = |shift: u32| ((l as u64 >> shift) & 0xffff) as i32;
+			let region = CreateRectRgn(0, part(32), part(0), part(48));
+			if SetWindowRgn(hwnd, region, 0) == 0 {
+				DeleteObject(region);
+			}
+			SetWindowPos(
+				hwnd,
+				HWND_TOP,
+				w as i32,
+				(w >> 32) as i32,
+				part(0),
+				part(16),
+				SWP_NOACTIVATE | SWP_SHOWWINDOW,
+			);
+			return 0;
+		}
+		if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+			let owner = GetWindow(hwnd, GW_OWNER);
+			if !owner.is_null() {
+				PostMessageW(owner, msg, w, l);
+			}
+			return 0;
+		}
+		if msg == WM_NCDESTROY {
+			RemoveWindowSubclass(hwnd, Some(sidebar_proc), id);
+		}
+		DefSubclassProc(hwnd, msg, w, l)
+	}
+}
+#[cfg(windows)]
 pub fn run() {
 	use bd_ui_gpui::{
 		Host,
@@ -87,18 +149,9 @@ pub fn run() {
 		}
 	});
 	gpui_platform::application().run(move |cx| {
-		let panel = Panel {
-			page: State::new(0),
-			draft: State::new(String::new()),
-			original: State::new(None),
-
-			content: State::new(String::new()),
-			model: State::new(Value::Null),
-			error: State::new(String::new()),
-			narrow: State::new(false),
-		};
+		let panel = Panel::new();
 		let mut native = 0isize;
-		let opts = WindowOptions {
+		let opts = || WindowOptions {
 			window_background: bd_ui_gpui::gpui::WindowBackgroundAppearance::Transparent,
 			titlebar: None,
 			show: false,
@@ -109,7 +162,7 @@ pub fn run() {
 			..Default::default()
 		};
 		let handle = cx
-			.open_window(opts, |window, cx| {
+			.open_window(opts(), |window, cx| {
 				let RawWindowHandle::Win32(raw) = window.window_handle().unwrap().as_raw() else {
 					unreachable!()
 				};
@@ -122,6 +175,29 @@ pub fn run() {
 				view
 			})
 			.expect("settings surface");
+		let mut side = 0isize;
+		let sidebar = cx
+			.open_window(opts(), |window, cx| {
+				let RawWindowHandle::Win32(raw) = window.window_handle().unwrap().as_raw() else {
+					unreachable!()
+				};
+				side = raw.hwnd.get();
+				let root = bd_ui::El::component::<crate::ui::PhoenixSidebar>(
+					crate::ui::PhoenixSidebar::props().panel(panel).build(),
+				);
+				cx.new(|cx| Host::new(root, &[], window, cx))
+			})
+			.expect("settings rows");
+		unsafe {
+			let rows = side as HWND;
+			SetWindowLongPtrW(rows, GWL_STYLE, (WS_POPUP | WS_CLIPSIBLINGS) as isize);
+			SetWindowLongPtrW(
+				rows,
+				GWL_EXSTYLE,
+				((GetWindowLongPtrW(rows, GWL_EXSTYLE) as u32 & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW) as isize,
+			);
+			windows_sys::Win32::UI::Shell::SetWindowSubclass(rows, Some(sidebar_proc), 1, 0);
+		}
 		let hwnd = native as HWND;
 		unsafe {
 			SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP | WS_CLIPSIBLINGS) as isize);
@@ -133,6 +209,7 @@ pub fn run() {
 		}
 		cx.spawn(async move |cx| {
 			let mut pos = Value::Null;
+			let mut linked = false;
 			let mut last = (Value::Null, 0usize);
 
 			loop {
@@ -140,15 +217,13 @@ pub fn run() {
 					.timer(Duration::from_millis(if pos.is_null() { 120 } else { 8 }))
 					.await;
 				let mut changed = false;
-				let mut activate = false;
+
 				let mut sheets = None;
 				loop {
 					match rx.try_recv() {
 						Ok(msg) => {
 							if let Some(page @ 0..=3) = msg["page"].as_u64() {
 								panel.page.set(page as usize);
-
-								activate = page != 0;
 							}
 							if let Some(v) = msg.get("sheets") {
 								sheets = Some(v.clone());
@@ -178,40 +253,53 @@ pub fn run() {
 				}
 				if let Some(sheets) = sheets {
 					cx.update(|cx| {
-						let _ = handle.update(cx, |host, _, cx| {
-							use bd_css::{MediaContext, Origin, media::Platform};
-							let mut ui = host.ui();
-							ui.set_media(MediaContext {
-								platform: Platform::Windows,
-								resolution: 1.,
-								..Default::default()
+						for target in [&handle, &sidebar] {
+							let _ = target.update(cx, |host, _, cx| {
+								use bd_css::{MediaContext, Origin, media::Platform};
+								let mut ui = host.ui();
+								ui.set_media(MediaContext {
+									platform: Platform::Windows,
+									resolution: 1.,
+									..Default::default()
+								});
+								for (i, origin) in [Origin::Compat, Origin::Theme, Origin::Custom, Origin::Inspector]
+									.into_iter()
+									.enumerate()
+								{
+									ui.set_stylesheet_at(
+										origin,
+										"phoenix-settings",
+										sheets[i].as_str().unwrap_or_default(),
+									);
+								}
+								cx.notify();
 							});
-							for (i, origin) in [Origin::Theme, Origin::Custom, Origin::Inspector]
-								.into_iter()
-								.enumerate()
-							{
-								ui.set_stylesheet_at(
-									origin,
-									"phoenix-settings",
-									sheets[i].as_str().unwrap_or_default(),
-								);
-							}
-							cx.notify();
-						});
+						}
 					});
 				}
 				let hwnd = native as HWND;
 				let owner = pos["owner"].as_u64().unwrap_or_default() as HWND;
+				if !linked && !owner.is_null() {
+					unsafe {
+						SetWindowLongPtrW(side as HWND, GWLP_HWNDPARENT, owner as isize);
+					}
+					println!("{}", json!({"sidebar":side}));
+					linked = true;
+				}
 				let active = unsafe { GetForegroundWindow() };
 				if pos.is_null() {
 					panel.page.set(0);
 				}
 				let page = panel.page.get();
+				let activate = page != 0 && page != last.1;
 				if page == 2 && last.1 != 2 && panel.original.get().is_none() {
 					send("read-css", "");
 				}
 				if activate || last.0 != pos || last.1 != page {
 					last = (pos.clone(), page);
+					cx.update(|cx| {
+						let _ = sidebar.update(cx, |_, _, cx| cx.notify());
+					});
 					if pos.is_null() || page == 0 {
 						unsafe { ShowWindow(hwnd, SW_HIDE) };
 						continue;
@@ -252,7 +340,7 @@ pub fn run() {
 							SWP_NOACTIVATE | SWP_SHOWWINDOW,
 						);
 					}
-					if activate && active == owner {
+					if activate && (active == owner || active == side as HWND) {
 						unsafe {
 							SetForegroundWindow(hwnd);
 						}
@@ -268,4 +356,91 @@ pub fn run() {
 		})
 		.detach();
 	});
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ui::{PhoenixSettings, PhoenixSidebar};
+	use bd_css::{
+		Origin, PropertyId, Value as CssValue,
+		values::{Color, Rgba},
+	};
+	use bd_ui::{El, Font, TextMeasure, Ui};
+	struct Mono;
+	impl TextMeasure for Mono {
+		fn measure(&self, text: &str, font: &Font, _: Option<f32>) -> (f32, f32) {
+			(text.len() as f32 * font.size * 0.5, font.line_height)
+		}
+	}
+	fn settle(ui: &mut Ui) {
+		for _ in 0..3 {
+			ui.update();
+			ui.frame(&Mono);
+		}
+	}
+	fn background(ui: &Ui, sel: &str) -> Rgba {
+		let id = ui.query(sel).unwrap()[0];
+		let Some(CssValue::Color(Color::Rgba(c))) = ui.computed(id).unwrap().get(PropertyId::BackgroundColor) else {
+			panic!("missing background {sel}")
+		};
+		*c
+	}
+	#[test]
+	fn sidebar_navigation_and_live_palette() {
+		let panel = Panel::new();
+		panel.content.set("width:1100px;height:780px;".into());
+		panel
+			.model
+			.set(json!({"themes":[{"name":"Sample","file":"a.theme.css","enabled":true}]}));
+		let mut side = Ui::new(El::component::<PhoenixSidebar>(
+			PhoenixSidebar::props().panel(panel).build(),
+		));
+		let mut body = Ui::new(El::component::<PhoenixSettings>(
+			PhoenixSettings::props().panel(panel).build(),
+		));
+		side.set_viewport(220., 162.);
+		body.set_viewport(1100., 780.);
+		for ui in [&mut side, &mut body] {
+			ui.set_stylesheet_at(Origin::Compat,"settings",".theme-dark{--bd-bg:rgba(18,33,57,1);--bd-card:rgba(11,22,42,1);--bd-accent:rgba(39,128,230,1);--bd-selected:rgba(18,33,57,1);}");
+			settle(ui);
+		}
+		for (index, id) in ["#us-bd-settings", "#us-bd-custom-css", "#us-bd-themes"]
+			.iter()
+			.enumerate()
+		{
+			let r = side.rect(side.query(id).unwrap()[0]).unwrap();
+			let (x, y) = (r.x + 72., r.y + r.h / 2.);
+			assert!(y < 162.);
+			side.pointer_down(x, y);
+			side.pointer_up(x, y);
+			settle(&mut side);
+			settle(&mut body);
+			assert_eq!(panel.page.get(), index + 1);
+			assert_eq!(
+				body.text(body.query("#bd-settings-header").unwrap()[0])
+					.contains(PAGES[index].1),
+				true
+			);
+			assert_eq!(background(&side, id), Rgba::from_u8(18, 33, 57, 1.0));
+		}
+		assert_eq!(
+			background(&body, "#user-settings-content"),
+			Rgba::from_u8(18, 33, 57, 1.0)
+		);
+		assert_eq!(background(&body, ".card"), Rgba::from_u8(11, 22, 42, 1.0));
+		for (origin, css, r) in [
+			(Origin::Theme, ".bd-settings{--bd-card:#aa162a}", 170),
+			(Origin::Custom, ".bd-settings{--bd-card:#bb162a}", 187),
+			(Origin::Inspector, ".bd-settings{--bd-card:#cc162a}", 204),
+			(Origin::Inspector, "", 187),
+		] {
+			body.set_stylesheet_at(origin, "settings", css);
+			settle(&mut body);
+			assert_eq!(background(&body, ".card"), Rgba::from_u8(r, 22, 42, 1.0));
+		}
+		panel.page.set(0);
+		settle(&mut body);
+		assert!(body.query("#user-settings-content").unwrap().is_empty());
+	}
 }

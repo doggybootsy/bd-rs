@@ -296,11 +296,8 @@ fn serve(owner: HWND) -> io::Result<()> {
 			writeln!(writer, "{}", json!({"position":place}))?;
 			last = place;
 		}
-		match sidebar::take() {
-			4 => refresh = true,
-			sidebar::DISMISS => writeln!(writer, "{}", json!({"page":0}))?,
-			page @ 1..=3 => writeln!(writer, "{}", json!({"page":page}))?,
-			_ => {}
+		if sidebar::dismissed() && !last.is_null() {
+			writeln!(writer, "{}", json!({"page":0}))?;
 		}
 		let version = super::VERSION.load(Ordering::Acquire);
 		if !last.is_null()
@@ -309,11 +306,10 @@ fn serve(owner: HWND) -> io::Result<()> {
 		{
 			writeln!(writer, "{}", json!({"sheets":sheets}))?;
 			revision = Some(version);
-			sidebar::redraw();
 		}
 		for request in rx.try_iter() {
-			if request["op"] == "dismiss" {
-				sidebar::select(0);
+			if let Some(hwnd) = request["sidebar"].as_u64() {
+				sidebar::attach(hwnd as HWND, child.id());
 				continue;
 			}
 			if matches!(request["op"].as_str(), Some("read-css" | "save-css")) {

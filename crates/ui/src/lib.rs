@@ -185,13 +185,13 @@ impl Ui {
 	/// keeps up to date, like `--titlebar-inset-left`). Lowest origin.
 	pub fn set_stylesheet(&mut self, name: &str, css: &str) -> Vec<bd_css::CssError> {
 		self.set_stylesheet_at(Origin::Base, name, css)
- }
+	}
 
- /// Replace a live sheet while preserving its cascade origin and order.
- pub fn set_stylesheet_at(&mut self, origin: Origin, name: &str, css: &str) -> Vec<bd_css::CssError> {
-  let key = (origin, name.to_owned());
-  self.dirty.style = true;
-  if let Some(&id) = self.named_sheets.get(&key)
+	/// Replace a live sheet while preserving its cascade origin and order.
+	pub fn set_stylesheet_at(&mut self, origin: Origin, name: &str, css: &str) -> Vec<bd_css::CssError> {
+		let key = (origin, name.to_owned());
+		self.dirty.style = true;
+		if let Some(&id) = self.named_sheets.get(&key)
 			&& let Some(errs) = self.engine.replace_sheet(id, css)
 		{
 			return errs;
@@ -269,7 +269,7 @@ impl Ui {
 		for _ in 0..100 {
 			task::poll();
 			reactive::flush();
-			let stale = reactive::take_stale_renders();
+			let stale = reactive::take_for_tree(|scope| self.tree.owns_scope(scope));
 			if stale.is_empty() && !task::has_woken() {
 				break;
 			}
@@ -299,7 +299,7 @@ impl Ui {
 	/// True if a frame would differ from the last one (the backend should
 	/// redraw).
 	pub fn needs_frame(&self) -> bool {
-		self.dirty != Dirty::default() || reactive::has_pending_work() || task::has_woken()
+		self.dirty != Dirty::default() || reactive::pending_for_tree(|scope| self.tree.owns_scope(scope)) || task::has_woken()
 	}
 
 	/// Update, then (only as needed) style, lay out, position and paint.

@@ -368,6 +368,10 @@ impl Tree {
 		self.reconcile(id, vec![out]);
 	}
 
+	pub(crate) fn owns_scope(&self, scope: RenderScope) -> bool {
+		self.by_scope.contains_key(&scope)
+	}
+
 	/// Re-render the component or block owning a stale render scope.
 	pub(crate) fn rerender(&mut self, scope: RenderScope) -> bool {
 		match self.by_scope.get(&scope).copied() {

@@ -444,3 +444,37 @@ Friends testing on 2.0.101989 found 66 row targets at the top after refresh.
 The first visible message icon center moved from y=223 to y=196 after
 scrolling, matching the measured boxes. Group DM changed to yellow through
 its parent and mint through the anonymous selector. Clearing CSS restored gray.
+
+### Windows settings host
+
+With the verified x64 layout adapter enabled, place the matching
+`bd-inspector.exe` beside `betterdiscord_windows.dll`. The runtime reserves
+space before Developer in the settings scroller. The sidebar and page are
+GPUI windows owned by Phoenix and rendered by the settings host. They are
+separate from Phoenix's private GPUI tree. The runtime forwards the visible
+row bounds and observes native navigation without consuming the click.
+
+The settings palette maps `#bg-secondary` to the page and selected row,
+`#bg-primary` to cards and fields, and `#accent` to actions. Explicit theme,
+Custom CSS and inspector styles take precedence in that order. For example,
+
+```css
+#user-settings-content.bd-settings {
+  --bd-bg: #122139;
+  --bd-card: #0b162a;
+  --bd-accent: #2780e6;
+}
+#user-settings-sidebar #us-bd-themes:hover {
+  background-color: #122139;
+}
+```
+
+Other row IDs are `us-bd-settings` and `us-bd-custom-css`. Use `.active`
+for the open page. Each window has its own CSS tree. A selector spanning
+the sidebar and page cannot match across those trees.
+
+For a live comparison, open Clips and then Themes. Check the header, card
+backgrounds and selected row, scroll through the bottom of the list, and
+click Clips again. Opening a native page must hide the BD page even when
+Phoenix stayed in the foreground. Test a temporary inspector override
+and clear it before leaving the profile.
