@@ -458,7 +458,10 @@ fn discordplus_separates_panels_from_wallpaper() {
 	assert_eq!(welcome.hsla, sidebar.hsla);
 	assert_eq!(welcome.corners, [0., 0., 10., 10.]);
 	assert!(compute(&engine, "empty-message-header", 0).is_none());
-	assert_eq!(compute(&engine, "members-panel", 0).unwrap().hsla[3], 0.);
+	assert_eq!(compute(&engine, "members-list", 0).unwrap().hsla[3], 0.);
+	let group = compute(&engine, "message-group", 0).unwrap();
+	assert_eq!(group.hsla, sidebar.hsla);
+	assert_eq!(group.corners, sidebar.corners);
 	assert_eq!(compute(&engine, "composer-backing", 0).unwrap().hsla[3], 0.);
 	let composer = element_style(&engine, ["composer-area"], 0, None);
 	let chat = element_style(&engine, ["chat-panel"], 0, None);
@@ -476,7 +479,7 @@ fn discordplus_separates_panels_from_wallpaper() {
 	assert_eq!(sidebar.radius, Some(10.0));
 	assert_eq!(sidebar.margins, [5, 5, 10, 5]);
 	assert_eq!(sidebar.padding, [0, 4, 0, 4]);
-	let members = compute(&engine, "members-list", 0).unwrap();
+	let members = compute(&engine, "members-panel", 0).unwrap();
 	assert_eq!(members.hsla, sidebar.hsla);
 	assert_eq!((members.margins[0], members.padding[0]), (0, 0));
 	assert_eq!(members.corners, [0.0, 0.0, 10.0, 10.0]);

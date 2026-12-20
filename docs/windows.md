@@ -254,7 +254,7 @@ Server rail, sidebar, chat and member/activity list masks intersect their measur
 
 The member column marks the bottom of the header when present; otherwise the compact layout falls back to 49px below the sidebar top. Streamer Mode shifts structural origins by 37px. Partial repaints retain the previous control boundaries. The composer edge is hollow: set both `#composer-edge` and `#composer-field`. `#mention` margins inset the native highlight without moving its damage clips. `#mention-bar` also covers the darker 2px gold stripe.
 
-The Discord+ sample uses separate `#message-card` backgrounds for detected message groups. Remove that rule to use a continuous `#chat-panel`. When the composer is measured, its animated width drives the chat/member boundary even when the member list already reports its final position. Chat viewport masks use their signed origin; smaller masks are not clipped a second time as screen coordinates.
+The Discord+ sample paints native `#chat-item #msg` rows with square corners. Set `#message-group` to the same fill and give it the desired outer radius. The renderer matches rows against the composer span in each upload and rounds only the ends of touching rows. Native vertical gaps separate groups. The composer’s right margin reserves the scrollbar gutter and is included when calculating the animated chat/member boundary. The stationary `#members-panel` paints the rounded tint beneath a transparent `#members-list`. Its margins and padding define the clip for scrolling member content.
 
 The desktop rule controls opacity, corner rounding, spacing and the distance above the avatar or reply anchor:
 

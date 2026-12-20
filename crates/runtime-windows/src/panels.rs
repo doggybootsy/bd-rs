@@ -102,7 +102,7 @@ impl ListClips {
 			// A DM row can have independent avatar, badge and text masks.
 			// Intersect only the bottom edge of nested row masks. Their
 			// horizontal clip and local origin belong to the native element.
-			if index == 1 && image_left >= start && image_left + image_width <= end
+			if matches!(index, 1 | 2) && image_left >= start && image_left + image_width <= end
 				&& left >= start - 1.0 && left + width <= end + 1.0
 				&& top >= upper && top < lower
 				&& top + height > inner[3] as f32 && width < (end - start) * 0.5
@@ -110,17 +110,23 @@ impl ListClips {
 				let clipped = (inner[3] as f32 - top).max(0.0);
 				words[mask + 3] = clipped.to_bits();
 				#[cfg(not(test))]
-				if words.len() == 30 {
+				if index == 1 && words.len() == 30 {
 					static FIRST: std::sync::Once = std::sync::Once::new();
 					FIRST.call_once(|| crate::d3d::log_line(&format!("DM glyph clip: top={top} height={height} clipped={clipped}")));
 				}
 				return;
 			}
 			let spans_header_and_footer = top < upper - 1.0 && top + height >= lower && left + width >= end - 1.0;
-			let viewport = index == 3 && !spans_header_and_footer && (left - start).abs() <= 1.0
+			// A square native message fill can use the inset row viewport
+			// instead of the full chat column mask.
+			let aligned = (left - start).abs() <= 1.0
+				|| (index == 3 && (left - inner[0] as f32).abs() <= 1.0 && left + width <= end + 1.);
+			let viewport = matches!(index, 2 | 3) && !spans_header_and_footer && aligned
 				&& width > (end - start) * 0.5 && width <= end - start + 1.0 && height >= lower - upper;
 			let compact = width < (end - start) * 0.5 && height < lower - upper;
 			let inside_column = (image_left >= start - 1.0 || index == 0) && image_left + image_width <= end + 1.0;
+			let member_row = index == 2 && left >= start - 1. && left + width <= end + 1.
+				&& top >= upper - 1. && top < lower && image_left >= start - 1. && image_left < end;
 			let scoped = index != 3 && inside_column && left >= start - 1.0 && left + width <= end + 1.0
 				&& top >= upper - 1.0 && top < lower && (index == 0 || !compact || bounds == 10);
 			// The composer backing begins at the top of its padding. The field
@@ -142,7 +148,7 @@ impl ListClips {
 			let scroll_layer = index == 3 && words.len() == 40 && words[10] != 0 && (image_left - start).abs() <= 1.0
 				&& image_width > (end - start) * 0.5 && image_left + image_width <= end + 1.0
 				&& image_top >= upper && image_top <= lower && width > end - start;
-			if !scoped && !scroll_layer && !viewport { continue; }
+			if !scoped && !scroll_layer && !viewport && !member_row { continue; }
 			let [west, mut north, east, mut south] = inner.map(|value| value as f32);
 			if viewport {
 				north += top - upper;
@@ -701,6 +707,24 @@ fn friends_keeps_sidebar_clips_without_a_second_chat_fill() {
 }
 
 #[test]
+fn member_rows_stay_inside_the_rounded_panel_while_scrolling() {
+	let mut theme = Backdrops::default();
+	theme.0[5] = Some(Fill { color: [0; 3], alpha: 0.8, corners: [0., 0., 10., 10.], margins: [0, 5, 10, 5], padding: [0, 4, 4, 4] });
+	let mut bounds = [[0; 4]; 6];
+	bounds[5] = [989, 82, 1254, 752];
+	let clips = theme.list_clips(bounds);
+	for y in (710..752).chain((710..752).rev()) {
+		for (stride, pos, mask) in [(24, 12, 16), (28, 10, 14), (30, 10, 14), (40, 2, 6)] {
+			let mut q = vec![0; stride];
+			q[pos..pos + 4].copy_from_slice(&[1006., y as f32, 32., 32.].map(f32::to_bits));
+			q[mask..mask + 4].copy_from_slice(&[1006., y as f32, 32., 32.].map(f32::to_bits));
+			clips.apply(&mut q);
+			assert_eq!(f32::from_bits(q[mask + 3]), (738 - y).clamp(0, 32) as f32);
+		}
+	}
+}
+
+#[test]
 fn dm_scroll_replay_clips_extended_glyphs_in_both_directions() {
 	let mut theme = Backdrops::default();
 	theme.0[2] = Some(Fill { color: [0; 3], alpha: 0.8, corners: [10.; 4], margins: [5, 5, 10, 5], padding: [0; 4] });
@@ -764,6 +788,10 @@ fn scrolling_message_and_text_share_the_composer_boundary() {
 	let mut bounds = [[0; 4]; 6];
 	bounds[4] = [370, 82, 989, 684];
 	let clips = theme.list_clips(bounds);
+	let mut row = [0; 40];
+	row[2..10].copy_from_slice(&[375., 620., 593., 70., 375., 82., 593., 613.].map(f32::to_bits));
+	clips.apply(&mut row);
+	assert_eq!(f32::from_bits(row[9]), 679. - 82.);
 	for y in (650..684).chain((650..684).rev()) {
 		let top = y as f32;
 		let expected = (679. - top).clamp(0., 20.);

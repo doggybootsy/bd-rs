@@ -674,6 +674,55 @@ fn composer_fade_tracks_field_instead_of_scroll_mask() {
 	assert!(!matches([370., 679., 603., 78.]));
 }
 
+// Native rows stay separate for scrolling, hover and hit testing. Only the
+// outermost corners of a run of touching rows receive the group radius.
+fn round_message_groups(words: &mut [u32], field: [f32; 4], fill: [f32; 4], corners: [f32; 4]) -> usize {
+	let mut rows = Vec::new();
+	for (i, q) in words.chunks_exact(40).enumerate() {
+		if q[10] != 0 || !q[12..16].iter().zip(fill).all(|(&bits, value)| (f32::from_bits(bits) - value).abs() < 0.0001) { continue; }
+		let [x, y, w, h] = [2, 3, 4, 5].map(|k| f32::from_bits(q[k]));
+		if (x - field[0]).abs() <= 0.5 && (w - field[2]).abs() <= 0.5 && h > 0. && y < field[1] {
+			rows.push((i, y, y + h));
+		}
+	}
+	rows.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+	let mut joins = 0;
+	let mut i = 0;
+	while i < rows.len() {
+		let (_, top, bottom) = rows[i];
+		// Split damage masks can submit the same row more than once.
+		let mut end = i + 1;
+		while end < rows.len() && rows[end].1 == top && rows[end].2 == bottom { end += 1; }
+		let mut radii = corners;
+		if i > 0 && (rows[i - 1].2 - top).abs() <= 0.5 {
+			radii[..2].fill(0.);
+			joins += 1;
+		}
+		if rows.get(end).is_some_and(|next| (bottom - next.1).abs() <= 0.5) {
+			radii[2..].fill(0.);
+		}
+		for &(index, _, _) in &rows[i..end] {
+			words[index * 40 + 32..index * 40 + 36].copy_from_slice(&radii.map(f32::to_bits));
+		}
+		i = end;
+	}
+	joins
+}
+
+#[test]
+fn message_groups_follow_native_gaps_in_any_draw_order() {
+	let mut words = [0; 40 * 4];
+	let fill = [0., 0., 0., 0.8f32];
+	for (q, (y, h)) in words.chunks_exact_mut(40).zip([(80., 26.), (32., 48.), (149., 26.), (106., 26.)]) {
+		q[2..6].copy_from_slice(&[25., y, 593., h].map(f32::to_bits));
+		q[12..16].copy_from_slice(&fill.map(f32::to_bits));
+	}
+	assert_eq!(round_message_groups(&mut words, [25., 300., 593., 58.], fill, [10.; 4]), 2);
+	for (q, expected) in words.chunks_exact(40).zip([[0.; 4], [10., 10., 0., 0.], [10.; 4], [0., 0., 10., 10.]]) {
+		assert_eq!(q[32..36], expected.map(f32::to_bits));
+	}
+}
+
 unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 	unsafe {
 		let frame = FRAME.fetch_add(1, Ordering::Relaxed);
@@ -793,6 +842,21 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 				}
 			}
 			apply_border(q, &style);
+		}
+		if let Some(field) = field
+			&& let Some(group) = crate::style::node_style("message-group", 0)
+		{
+			let joins = round_message_groups(std::slice::from_raw_parts_mut(quads, count * 40), field, group.hsla, group.corners);
+			if joins > 0 {
+				static FIRST: std::sync::Once = std::sync::Once::new();
+				FIRST.call_once(|| log_line(&format!("messages: joined {joins} adjacent rows")));
+			}
+		}
+		if let Some([_, span]) = composer.as_mut()
+			&& let Some(area) = crate::style::node_style("composer-area", 0)
+		{
+			// The message column includes the gutter reserved for its scrollbar.
+			*span = span.saturating_add(area.margins[1]);
 		}
 		if let Some(field) = field
 			&& crate::style::node_style("composer-backing", 0).is_some_and(|s| s.hsla[3] == 0.)

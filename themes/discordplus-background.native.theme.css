@@ -53,7 +53,7 @@
 	#server-rail,
 	#sidebar-panel,
 	#channel-header,
-	#members-list {
+	#members-panel {
 		background-color: var(--panel-fill);
 		border-radius: var(--panel-radius);
 	}
@@ -65,18 +65,14 @@
 		margin: var(--half-gap) var(--half-gap) 0 var(--half-gap);
 		border-bottom-right-radius: 0;
 	}
-	/* Preserve the renderer clip while the native element owns the tint. */
+	/* Paint the rounded panel once, beneath the scrolling native list. */
 	#members-panel {
-		background-color: transparent;
-		margin: 0 var(--half-gap) var(--app-padding) var(--half-gap);
-		padding: 0 var(--panel-padding) var(--panel-padding);
-	}
-	#members-list {
 		margin: 0 var(--half-gap) var(--app-padding) var(--half-gap);
 		padding: 0 var(--panel-padding) var(--panel-padding);
 		border-top-left-radius: 0;
 		border-top-right-radius: 0;
 	}
+	#members-list { background-color: transparent; }
 
 	/* Keep the wallpaper clear between native rows and above short histories. */
 	#chat-panel {
@@ -90,6 +86,10 @@
 		padding: 0 var(--half-gap);
 	}
 	#chat-item #msg {
+		background-color: var(--panel-fill);
+		border-radius: 0;
+	}
+	#message-group {
 		background-color: var(--panel-fill);
 		border-radius: var(--panel-radius);
 	}
