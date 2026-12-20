@@ -674,8 +674,8 @@ fn composer_fade_tracks_field_instead_of_scroll_mask() {
 	assert!(!matches([370., 679., 603., 78.]));
 }
 
-// Keep each row's native draw order and damage mask, but evaluate the
-// rounded rectangle against the entire group. The masks never overlap.
+// Coalesce a run into one background draw when its viewport is shared.
+// With split damage, retain each mask and draw disjoint slices instead.
 fn round_message_groups(words: &mut [u32], field: [f32; 4], gap: u32, fill: [f32; 4], corners: [f32; 4]) -> usize {
 	let mut rows = Vec::new();
 	let limit = field[1] - gap as f32;
@@ -704,8 +704,19 @@ fn round_message_groups(words: &mut [u32], field: [f32; 4], gap: u32, fill: [f32
 			}
 			end += 1;
 		}
-		for &(index, y, row_end) in &rows[i..end] {
+		let run = &rows[i..end];
+		let first = run.iter().map(|r| r.0).min().unwrap();
+		let shared = run.len() > 1 && run.iter().all(|&(index, _, _)| {
+			words[index * 40 + 6..index * 40 + 10] == words[first * 40 + 6..first * 40 + 10]
+		});
+		for &(index, y, row_end) in run {
 			let q = &mut words[index * 40..][..40];
+			if shared && index != first {
+				q[5] = 0;
+				q[15] = 0;
+				continue;
+			}
+			let (y, row_end) = if shared { (top, bottom) } else { (y, row_end) };
 			let mask_top = f32::from_bits(q[7]);
 			let mask_end = mask_top + f32::from_bits(q[9]);
 			let start = mask_top.max(y);
@@ -718,6 +729,20 @@ fn round_message_groups(words: &mut [u32], field: [f32; 4], gap: u32, fill: [f32
 		i = end;
 	}
 	joins
+}
+
+#[test]
+fn shared_viewport_submits_one_background_per_native_group() {
+	let mut words = [0; 40 * 4];
+	let fill = [0., 0., 0., 0.8f32];
+	for (q, (y, h)) in words.chunks_exact_mut(40).zip([(389., 92.), (481., 26.), (524., 70.), (594., 52.)]) {
+		q[2..10].copy_from_slice(&[375., y, 593., h, 375., 82., 593., 613.].map(f32::to_bits));
+		q[12..16].copy_from_slice(&fill.map(f32::to_bits));
+	}
+	assert_eq!(round_message_groups(&mut words, [375., 684., 593., 58.], 5, fill, [10.; 4]), 2);
+	let visible: Vec<_> = words.chunks_exact(40).filter(|q| q[5] != 0)
+		.map(|q| [q[3], q[5], q[7], q[9]].map(f32::from_bits)).collect();
+	assert_eq!(visible, [[389., 118., 389., 118.], [524., 122., 524., 122.]]);
 }
 
 #[test]

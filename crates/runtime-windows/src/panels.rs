@@ -83,15 +83,24 @@ impl ListClips {
 		for (index, entry) in self.lists.iter().enumerate() {
 			let Some((outer, inner)) = *entry else { continue };
 			let [start, upper, end, lower] = outer.map(|value| value as f32);
-			// Some scrolling rows inherit the entire app body as their mask.
-			// Only constrain primitives inside the member column at its foot.
-			if index == 2 && left <= start && left + width >= end - 1.
-				&& top <= upper && top + height >= lower - 1.
+			// Partial draws can split the app mask anywhere across a row.
+			// Intersect the actual visible fragment, even when its mask starts
+			// outside the column or ends short of the panel's right edge.
+			if index == 2 && left < end && left + width > start
+				&& top >= 0. && top < lower && top + height > inner[3] as f32
 				&& image_left >= inner[0] as f32 - 1. && image_left + image_width <= end + 1.
 				&& image_top >= upper && image_top < lower && image_top + image_height > inner[3] as f32
 				&& image_height < end - start
 			{
 				words[mask + 3] = (inner[3] as f32 - top).max(0.).to_bits();
+				#[cfg(not(test))]
+				{
+					static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+					let bit = 1 << (words.len() % 32);
+					if SEEN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0 {
+						crate::d3d::log_line(&format!("members: stride={} fragment bottom={} clipped to {}", words.len() * 4, top + height, inner[3]));
+					}
+				}
 				return;
 			}
 			// Rounded message fills arrive as several small masks, including
@@ -734,6 +743,9 @@ fn member_rows_stay_inside_the_rounded_panel_while_scrolling() {
 			q[mask..mask + 4].copy_from_slice(&[370., 33., 884., 719.].map(f32::to_bits));
 			clips.apply(&mut q);
 			assert_eq!(f32::from_bits(q[mask + 3]), 705.);
+			q[mask..mask + 4].copy_from_slice(&[750., 580., 440., 170.].map(f32::to_bits));
+			clips.apply(&mut q);
+			assert_eq!(f32::from_bits(q[mask + 3]), 158.);
 		}
 	}
 }

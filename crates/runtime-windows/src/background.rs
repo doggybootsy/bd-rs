@@ -415,7 +415,12 @@ pub fn list_clips() -> Option<crate::panels::ListClips> {
 	let current = *PANELS.lock().ok()?;
 	let upload = UPLOAD_PANELS.get();
 	let layout = if upload.0[0].is_some() && upload.0[1].is_some() && upload.1.is_some() && upload.2.is_some() { upload } else { current };
-	let mut bounds = layout.bounds(width, height).or_else(|| upload.bounds(width, height))?;
+	let members = upload.0[2].or(layout.0[2]);
+	let mut bounds = layout.bounds(width, height).or_else(|| upload.bounds(width, height)).or_else(|| {
+		// During a list-only redraw the navigation and chat surfaces may
+		// both be absent. Empty bounds disable their clips for this upload.
+		members.map(|_| [[0; 4]; 6])
+	})?;
 	if let Some([origin, span]) = COMPOSER.get() {
 		let left = bounds[4][0];
 		let edge = origin.saturating_add(span).saturating_add(origin.saturating_sub(left));
@@ -426,7 +431,7 @@ pub fn list_clips() -> Option<crate::panels::ListClips> {
 			if layout.0[2].is_none() { bounds[5][0] = edge; }
 		}
 	}
-	if let Some((rect, _)) = upload.0[2].or(layout.0[2]) {
+	if let Some((rect, _)) = members {
 		bounds[5] = rect;
 	}
 	let friends = FRIENDS.load(Ordering::Relaxed);
