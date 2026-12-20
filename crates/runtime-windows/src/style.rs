@@ -460,6 +460,10 @@ fn discordplus_separates_panels_from_wallpaper() {
 	assert!(compute(&engine, "empty-message-header", 0).is_none());
 	assert_eq!(compute(&engine, "members-panel", 0).unwrap().hsla[3], 0.);
 	assert_eq!(compute(&engine, "composer-backing", 0).unwrap().hsla[3], 0.);
+	let composer = element_style(&engine, ["composer-area"], 0, None);
+	assert!(matches!(composer.get(P::MarginRight), Some(Value::Length(bd_css::values::Length::Px(v))) if *v == 16.));
+	assert_eq!(composer.get(P::PaddingLeft), row.get(P::PaddingLeft));
+	assert_eq!(composer.get(P::PaddingRight), row.get(P::PaddingRight));
 	for id in ["friends-body", "user-panels", "server-rail"] {
 		assert_eq!(compute(&engine, id, 0).unwrap().hsla, sidebar.hsla);
 	}

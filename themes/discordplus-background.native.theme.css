@@ -10,6 +10,7 @@
 		--app-padding: 10px;
 		--half-gap: 5px;
 		--panel-padding: 4px;
+		--chat-scrollbar-gutter: 16px;
 	}
 
 	#window-controls { margin-right: var(--app-padding); }
@@ -100,6 +101,8 @@
 	}
 	#welcome-edit { background-color: #7e205f; }
 	#composer-area {
+		/* Match the space reserved by the scrollable message document. */
+		margin-right: var(--chat-scrollbar-gutter);
 		padding: var(--app-padding) var(--half-gap);
 	}
 	#composer-backing, #composer-area #composer-field {
