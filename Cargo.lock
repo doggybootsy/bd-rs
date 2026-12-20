@@ -6863,6 +6863,7 @@ dependencies = [
 name = "ui-gpui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "css",
  "futures",
  "gpui-pre",

@@ -96,35 +96,49 @@ unsafe extern "system" fn sidebar_proc(
 		UI::{Shell::*, WindowsAndMessaging::*},
 	};
 	unsafe {
-		if msg == WM_APP + 0x3bd {
+		let place = WM_APP + 0x3bd;
+		if msg == place || msg == place + 1 {
 			// Only the latest clip and position matter. Never replay a backlog of
 			// intermediate positions over the already-scrolled native list.
 			let (mut w, mut l) = (w, l);
 			let mut next = MSG::default();
-			while PeekMessageW(&mut next, hwnd, msg, msg, PM_REMOVE) != 0 {
+			while PeekMessageW(&mut next, hwnd, place, place, PM_REMOVE) != 0 {
+				if msg != place {
+					continue;
+				}
 				w = next.wParam;
 				l = next.lParam;
 			}
 
 			if l == 0 {
 				ShowWindow(hwnd, SW_HIDE);
-				return 0;
+				return 1;
 			}
 			let part = |shift: u32| ((l as u64 >> shift) & 0xffff) as i32;
-			let region = CreateRectRgn(0, part(32), part(0), part(48));
-			if SetWindowRgn(hwnd, region, 0) == 0 {
-				DeleteObject(region);
+			// A plain scroll changes only the origin. Rebuilding the window
+			// region on every tick also causes Windows to recompute the frame.
+			thread_local! {static CLIP:std::cell::Cell<Option<(isize,i32,i32,i32)>>=const{std::cell::Cell::new(None)};}
+			let clip = (hwnd as isize, part(32), part(0), part(48));
+			if CLIP.get() != Some(clip) {
+				let region = CreateRectRgn(0, clip.1, clip.2, clip.3);
+				if region.is_null() {
+					return 0;
+				}
+				if SetWindowRgn(hwnd, region, 0) == 0 {
+					DeleteObject(region);
+					return 0;
+				}
+				CLIP.set(Some(clip));
 			}
-			SetWindowPos(
+			return SetWindowPos(
 				hwnd,
 				HWND_TOP,
 				w as i32,
 				(w >> 32) as i32,
 				part(0),
 				part(16),
-				SWP_NOACTIVATE | SWP_SHOWWINDOW,
-			);
-			return 0;
+				SWP_NOACTIVATE | SWP_NOZORDER | if cfg!(test) { 0 } else { SWP_SHOWWINDOW },
+			) as isize;
 		}
 		if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
 			let owner = GetWindow(hwnd, GW_OWNER);
@@ -221,6 +235,7 @@ pub fn run() {
 		cx.spawn(async move |cx| {
 			let mut pos = Value::Null;
 			let mut linked = false;
+			let mut inspector: Option<bd_ui_gpui::gpui::WindowHandle<Host>> = None;
 			let mut last = (Value::Null, 0usize);
 
 			loop {
@@ -233,6 +248,36 @@ pub fn run() {
 				loop {
 					match rx.try_recv() {
 						Ok(msg) => {
+							if let Some(owner) = msg["owner"].as_u64().filter(|o| *o != 0)
+								&& !linked
+							{
+								unsafe {
+									SetWindowLongPtrW(side as HWND, GWLP_HWNDPARENT, owner as isize);
+								}
+								let console =
+									unsafe { !windows_sys::Win32::System::Console::GetConsoleWindow().is_null() };
+								println!("{}", json!({"sidebar":side,"console":console,"sync":true}));
+								linked = true;
+							}
+							if let Some(path) = msg["inspect"].as_str() {
+								let path = std::path::PathBuf::from(path);
+								cx.update(|cx| {
+									if let Some(window) = inspector
+										&& window.update(cx, |_, window, _| window.activate_window()).is_ok()
+									{
+										return;
+									}
+									match bd_ui_gpui::open_host(cx, crate::inspector_options(), true, move || {
+										crate::inspector_root(path)
+									}) {
+										Ok(window) => {
+											inspector = Some(window);
+											cx.activate(true);
+										}
+										Err(err) => panel.error.set(err.to_string()),
+									}
+								});
+							}
 							if let Some(page @ 0..=3) = msg["page"].as_u64() {
 								panel.page.set(page as usize);
 							}
@@ -291,13 +336,6 @@ pub fn run() {
 				}
 				let hwnd = native as HWND;
 				let owner = pos["owner"].as_u64().unwrap_or_default() as HWND;
-				if !linked && !owner.is_null() {
-					unsafe {
-						SetWindowLongPtrW(side as HWND, GWLP_HWNDPARENT, owner as isize);
-					}
-					println!("{}", json!({"sidebar":side}));
-					linked = true;
-				}
 				let active = unsafe { GetForegroundWindow() };
 				if pos.is_null() {
 					panel.page.set(0);
@@ -379,6 +417,88 @@ mod tests {
 		values::{Color, Rgba},
 	};
 	use bd_ui::{El, Font, TextMeasure, Ui};
+	/// Runs the actual DirectX-backed GPUI windows without taking focus.
+	#[cfg(windows)]
+	#[test]
+	#[ignore = "requires an interactive Windows session with DirectX"]
+	fn inspector_lifetime_is_independent_of_settings() {
+		use bd_ui_gpui::{Options, gpui_platform, open_host};
+		use std::sync::{
+			Arc,
+			atomic::{AtomicBool, Ordering},
+		};
+		let completed = Arc::new(AtomicBool::new(false));
+		let done = completed.clone();
+		gpui_platform::application().run(move |cx| {
+			let panel = Panel::new();
+			let page = open_host(cx, Options::default(), false, move || {
+				El::component::<PhoenixSettings>(PhoenixSettings::props().panel(panel).build())
+			})
+			.unwrap();
+			let side = open_host(cx, Options::default(), false, move || {
+				El::component::<PhoenixSidebar>(PhoenixSidebar::props().panel(panel).build())
+			})
+			.unwrap();
+			side.update(cx, |_, window, _| {
+				use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+				use windows_sys::Win32::{
+					Foundation::*,
+					Graphics::Gdi::*,
+					UI::{Shell::*, WindowsAndMessaging::*},
+				};
+				let RawWindowHandle::Win32(raw) = window.window_handle().unwrap().as_raw() else {
+					unreachable!()
+				};
+				let hwnd = raw.hwnd.get() as HWND;
+				unsafe {
+					SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP | WS_CLIPSIBLINGS) as isize);
+					assert_ne!(SetWindowSubclass(hwnd, Some(sidebar_proc), 1, 0), 0);
+					let region = CreateRectRgn(0, 0, 0, 0);
+					for row in (650..=1030).step_by(5).chain((650..=1030).rev().step_by(5)) {
+						let top = row - 162;
+						let end = (832 - top).clamp(0, 162);
+						let xy = 57usize | ((top as usize) << 32);
+						let size = if end == 0 {
+							0
+						} else {
+							220isize | (162 << 16) | ((end as isize) << 48)
+						};
+						assert_eq!(SendMessageW(hwnd, WM_APP + 0x3be, xy, size), 1);
+						assert_eq!(IsWindowVisible(hwnd), 0);
+						if end == 0 {
+							continue;
+						}
+						let mut bounds = RECT::default();
+						assert_ne!(GetWindowRect(hwnd, &mut bounds), 0);
+						assert_eq!((bounds.left, bounds.top, bounds.bottom), (57, top, row));
+						assert_ne!(GetWindowRgn(hwnd, region), 0);
+						let mut clip = RECT::default();
+						GetRgnBox(region, &mut clip);
+						assert_eq!(clip.bottom, end);
+					}
+					DeleteObject(region);
+				}
+			})
+			.unwrap();
+			for _ in 0..2 {
+				let discovery = std::env::temp_dir().join("bd-test-no-discovery").join("inspector.json");
+				let inspector = open_host(cx, crate::inspector_options(), false, move || {
+					crate::inspector_root(discovery)
+				})
+				.unwrap();
+				assert_eq!(cx.windows().len(), 3);
+				inspector.update(cx, |_, window, _| window.remove_window()).unwrap();
+				assert!(inspector.update(cx, |_, _, _| ()).is_err());
+				assert_eq!(cx.windows().len(), 2);
+				for host in [page, side] {
+					host.update(cx, |_, _, cx| cx.notify()).unwrap();
+				}
+			}
+			done.store(true, Ordering::Release);
+			cx.quit();
+		});
+		assert!(completed.load(Ordering::Acquire));
+	}
 	struct Mono;
 	impl TextMeasure for Mono {
 		fn measure(&self, text: &str, font: &Font, _: Option<f32>) -> (f32, f32) {

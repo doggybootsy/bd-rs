@@ -4,8 +4,9 @@ use serde_json::{Value, json};
 use std::{
 	fs, io,
 	os::windows::ffi::OsStringExt,
+	os::windows::process::CommandExt,
 	path::{Path, PathBuf},
-	process::{Child, Command},
+	process::Command,
 	ptr::null_mut,
 	sync::{
 		LazyLock, Mutex,
@@ -23,7 +24,7 @@ use windows_sys::Win32::{
 pub(super) const ROOM: f32 = 162.;
 static PREFS: LazyLock<Mutex<Value>> = LazyLock::new(|| Mutex::new(json!({})));
 static READY: AtomicBool = AtomicBool::new(false);
-static INSPECTOR: Mutex<Option<Child>> = Mutex::new(None);
+
 static ANCHOR: Mutex<Option<[f32; 4]>> = Mutex::new(None);
 static POSITION: Mutex<Option<([f32; 4], Instant)>> = Mutex::new(None);
 
@@ -124,33 +125,12 @@ pub(super) fn module() -> HINSTANCE {
 	};
 	m
 }
-fn launch() -> io::Result<()> {
-	let mut process = INSPECTOR.lock().unwrap();
-	if let Some(child) = process.as_mut()
-		&& child.try_wait()?.is_none()
-	{
-		unsafe extern "system" fn focus(hwnd: HWND, pid: LPARAM) -> i32 {
-			let mut owner = 0;
-			unsafe {
-				GetWindowThreadProcessId(hwnd, &mut owner);
-				if owner == pid as u32 && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() {
-					ShowWindowAsync(hwnd, SW_RESTORE);
-					SetForegroundWindow(hwnd);
-					return 0;
-				}
-			}
-			1
-		}
-		unsafe { EnumWindows(Some(focus), child.id() as isize) };
-		return Ok(());
-	}
-	let exe = inspector_exe()?;
+fn discovery_path() -> io::Result<PathBuf> {
 	let discovery = std::env::var_os("BD_NATIVE_INSPECTOR")
 		.map(PathBuf::from)
 		.unwrap_or_else(|| dir().join(".inspector").join("inspector.json"));
 	super::inspector::ensure(&discovery)?;
-	*process = Some(Command::new(exe).arg(discovery).spawn()?);
-	Ok(())
+	Ok(discovery)
 }
 fn windows_tool(name: &str) -> io::Result<PathBuf> {
 	Ok(
@@ -218,7 +198,7 @@ fn command(input: &Value) -> io::Result<()> {
 			reload();
 			Ok(())
 		}
-		"inspect" => launch(),
+
 		"store" => {
 			Command::new(windows_tool("explorer.exe")?)
 				.arg("https://betterdiscord.app/themes")
@@ -297,10 +277,12 @@ fn serve(owner: HWND) -> io::Result<()> {
 	use std::process::Stdio;
 	let mut child = Command::new(inspector_exe()?)
 		.arg("--phoenix-settings")
+		.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
 		.stdin(Stdio::piped())
 		.stdout(Stdio::piped())
 		.spawn()?;
 	let mut writer = child.stdin.take().unwrap();
+	writeln!(writer, "{}", json!({"owner":owner as usize}))?;
 	let reader = child.stdout.take().unwrap();
 	let (tx, rx) = std::sync::mpsc::channel();
 	std::thread::spawn(move || {
@@ -343,8 +325,20 @@ fn serve(owner: HWND) -> io::Result<()> {
 			revision = Some(version);
 		}
 		for request in rx.try_iter() {
+			if request["op"] == "inspect" {
+				match discovery_path() {
+					Ok(path) => writeln!(writer, "{}", json!({"inspect":path}))?,
+					Err(e) => writeln!(writer, "{}", json!({"error":e.to_string()}))?,
+				}
+				continue;
+			}
 			if let Some(hwnd) = request["sidebar"].as_u64() {
-				sidebar::attach(hwnd as HWND, child.id());
+				crate::d3d::log_line(&format!(
+					"settings host ready pid={} console={}",
+					child.id(),
+					request["console"]
+				));
+				sidebar::attach(hwnd as HWND, child.id(), request["sync"] == true);
 				continue;
 			}
 			if matches!(request["op"].as_str(), Some("read-css" | "save-css")) {
@@ -435,7 +429,7 @@ pub(super) fn init() {
 		}
 		READY.store(true, Ordering::Release);
 		while unsafe { IsWindow(parent as HWND) != 0 } {
-			if POSITION.lock().unwrap().is_some() {
+			if POSITION.lock().unwrap().is_some() || std::env::var_os("BD_PRELOAD_SETTINGS").is_some() {
 				if let Err(e) = serve(parent as HWND) {
 					crate::d3d::log_line(&format!("settings host: {e}"));
 				}

@@ -11,17 +11,22 @@ use windows_sys::Win32::{
 	System::Threading::GetCurrentThreadId,
 	UI::{HiDpi::GetDpiForWindow, Shell::*, WindowsAndMessaging::*},
 };
+static CAPABLE: AtomicBool = AtomicBool::new(false);
+// Do not keep waiting on a busy renderer. Retry after a quiet interval.
+static BACKOFF: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static HOST: AtomicIsize = AtomicIsize::new(0);
 static DISMISS: AtomicBool = AtomicBool::new(false);
 static LAST: Mutex<Option<(usize, isize)>> = Mutex::new(None);
 // Private message to the verified bd-inspector sidebar.
 const PLACE: u32 = WM_APP + 0x3bd;
-pub fn attach(hwnd: HWND, pid: u32) {
+pub fn attach(hwnd: HWND, pid: u32, sync: bool) {
 	let mut actual = 0;
 	unsafe {
 		GetWindowThreadProcessId(hwnd, &mut actual);
 	}
 	if actual == pid && !hwnd.is_null() {
+		CAPABLE.store(sync, Release);
+		*BACKOFF.lock().unwrap() = None;
 		HOST.store(hwnd as isize, Release);
 		crate::cursor::refresh(true);
 	}
@@ -37,6 +42,7 @@ pub fn hide() {
 		}
 	}
 	*LAST.lock().unwrap() = None;
+	*BACKOFF.lock().unwrap() = None;
 }
 unsafe extern "system" fn navigation(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, id: usize, _: usize) -> LRESULT {
 	if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_XBUTTONDOWN) {
@@ -91,12 +97,27 @@ pub fn place([x, row, width, _]: [f32; 4], [_, top, _, height]: [f32; 4]) {
 			(px(top) - y).max(0),
 			px(row.min(top + height)) - y,
 		);
-		let mut last = LAST.lock().unwrap();
-		if *last != pos {
-			let (w, l) = pos.unwrap_or_default();
-			if PostMessageW(hwnd, PLACE, w, l) != 0 {
-				*last = pos;
-			}
+		if *LAST.lock().unwrap() == pos {
+			return;
+		}
+		// Submit before Phoenix finishes this paint. Never hold the placement
+		// lock across a window call. Bound a stalled host to one short wait,
+		// then use its coalesced queue until the current gesture ends.
+		let (w, l) = pos.unwrap_or_default();
+		let mut applied = 0;
+		let syncing = CAPABLE.load(Acquire)
+			&& BACKOFF
+				.lock()
+				.unwrap()
+				.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250));
+		let sent = syncing
+			&& SendMessageTimeoutW(hwnd, PLACE + 1, w, l, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2, &mut applied) != 0
+			&& applied == 1;
+		if !sent && CAPABLE.load(Acquire) {
+			*BACKOFF.lock().unwrap() = Some(std::time::Instant::now());
+		}
+		if sent || PostMessageW(hwnd, PLACE, w, l) != 0 {
+			*LAST.lock().unwrap() = pos;
 		}
 	}
 }

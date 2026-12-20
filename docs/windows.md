@@ -450,7 +450,12 @@ its parent and mint through the anonymous selector. Clearing CSS restored gray.
 With the verified x64 layout adapter enabled, place the matching
 `bd-inspector.exe` beside `betterdiscord_windows.dll`. The runtime reserves
 space before Developer in the settings scroller. The sidebar and page are
-GPUI windows owned by Phoenix and rendered by the settings host. They are
+GPUI windows owned by Phoenix and rendered by one console-free
+`bd-inspector.exe --phoenix-settings` process. Open Inspector reuses that
+process. Closing the inspector window leaves the settings windows alive.
+The standalone inspector can still be started separately. Set
+`BD_PRELOAD_SETTINGS=1` before launching an isolated test client to check
+the hidden host at startup. The runtime logs its PID and console state. They are
 separate from Phoenix's private GPUI tree. The runtime forwards the visible
 row bounds and observes native navigation without consuming the click.
 
@@ -494,3 +499,14 @@ captured native colors. Clearing the overrides restored both original fills.
 The host coalesces queued placement messages. It still presents separately
 from Phoenix, so a scroll frame can diverge. Live Appearance switching and
 fast scrolling remain unverified on this revision.
+
+The runtime sends changed sidebar bounds to the host during the native
+Developer row callback. A 2 ms timeout switches placement to the coalesced
+queue until motion pauses for 250 ms. This bounds the wait on the Phoenix
+thread. It does not guarantee both surfaces present on the same frame.
+The DirectX test below uses hidden GPUI windows to exercise placement and
+clipping and then closes and reopens the inspector in the same process.
+
+```powershell
+cargo test --locked -p inspector --bin bd-inspector inspector_lifetime -- --ignored --test-threads=1
+```

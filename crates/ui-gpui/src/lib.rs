@@ -73,38 +73,48 @@ pub fn run(opts: Options, root: impl FnOnce() -> El + 'static) {
 
 		app_lifecycle(cx, &opts.title);
 
-		let bounds = Bounds::centered(None, size(px(opts.width), px(opts.height)), cx);
-		let title = SharedString::from(opts.title.clone());
-
-		let custom = opts.custom_titlebar;
-		let wopts = WindowOptions {
-			window_bounds: Some(WindowBounds::Windowed(bounds)),
-			titlebar: Some(gpui::TitlebarOptions {
-				title: Some(title),
-				appears_transparent: custom,
-				traffic_light_position: custom.then(|| point(px(12.0), px(12.0))),
-			}),
-			// Linux: the app draws the decorations
-			window_decorations: custom.then_some(gpui::WindowDecorations::Client),
-			..Default::default()
-		};
-
-		let sheets = opts.stylesheets;
-
-		cx.open_window(wopts, move |window, cx| {
-			let host = cx.new(|cx| {
-				let mut h = Host::new(root(), &sheets, window, cx);
-				h.custom_titlebar = custom;
-				h
-			});
-			let focus = host.read(cx).focus.clone();
-			window.focus(&focus, cx);
-			host
-		})
-		.expect("open window");
-
+		open_host(cx, opts, true, root).expect("open window");
 		cx.activate(true);
 	});
+}
+
+/// Add another independently closable UI to the running GPUI application.
+pub fn open_host(
+	cx: &mut App,
+	opts: Options,
+	show: bool,
+	root: impl FnOnce() -> El + 'static,
+) -> anyhow::Result<gpui::WindowHandle<Host>> {
+	let bounds = Bounds::centered(None, size(px(opts.width), px(opts.height)), cx);
+	let title = SharedString::from(opts.title.clone());
+
+	let custom = opts.custom_titlebar;
+	let wopts = WindowOptions {
+		show,
+		focus: show,
+		window_bounds: Some(WindowBounds::Windowed(bounds)),
+		titlebar: Some(gpui::TitlebarOptions {
+			title: Some(title),
+			appears_transparent: custom,
+			traffic_light_position: custom.then(|| point(px(12.0), px(12.0))),
+		}),
+		// Linux: the app draws the decorations
+		window_decorations: custom.then_some(gpui::WindowDecorations::Client),
+		..Default::default()
+	};
+
+	let sheets = opts.stylesheets;
+
+	cx.open_window(wopts, move |window, cx| {
+		let host = cx.new(|cx| {
+			let mut h = Host::new(root(), &sheets, window, cx);
+			h.custom_titlebar = custom;
+			h
+		});
+		let focus = host.read(cx).focus.clone();
+		window.focus(&focus, cx);
+		host
+	})
 }
 
 gpui::actions!(bd_ui, [Quit, CloseWindow]);

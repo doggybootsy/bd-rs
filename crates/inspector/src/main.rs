@@ -2,6 +2,8 @@
 //! gpui-pre backend, laid out like Chrome DevTools. The previous egui UI:
 //! `--features egui --bin bd-inspector-egui`.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod android;
 mod phoenix_settings;
 mod client;
@@ -84,9 +86,17 @@ fn main() {
 	// (BetterDiscord on an Android device: reached over adb)
 	android::start(discovery.with_file_name(session::Target::Android.file()));
 
+	bd_ui_gpui::run(inspector_options(), move || inspector_root(discovery));
+}
+
+fn inspector_root(discovery: PathBuf) -> El {
+	El::component::<ui::App>(ui::App::props().discovery(discovery).build())
+}
+
+fn inspector_options() -> bd_ui_gpui::Options {
 	let in_app_bundled = in_app_bundle();
 
-	let opts = bd_ui_gpui::Options {
+	bd_ui_gpui::Options {
 		title: "BetterDiscord Inspector".into(),
 		width: 1200.0,
 		height: 760.0,
@@ -96,7 +106,5 @@ fn main() {
 		// the tab strip is the title bar (macOS keeps its traffic lights)
 		custom_titlebar: true,
 		stylesheets: vec![("theme.css".into(), THEME.into())],
-	};
-
-	bd_ui_gpui::run(opts, move || El::component::<ui::App>(ui::App::props().discovery(discovery).build()));
+	}
 }
