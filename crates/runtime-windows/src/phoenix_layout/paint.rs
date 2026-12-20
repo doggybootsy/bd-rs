@@ -106,6 +106,16 @@ pub(super) unsafe fn highlight(out: *mut u8) {
 	}
 }
 
+/// Solid GPUI fill before any BetterDiscord style writes.
+pub(super) unsafe fn solid_background(out: *const u8) -> Option<[f32; 4]> {
+	let word = |i: usize| unsafe { out.add(BACKGROUND + i * 4).cast::<u32>().read_unaligned() };
+	if word(0) != 0 || word(1) != 0 {
+		return None;
+	}
+	let hsla = [2, 3, 4, 5].map(|i| f32::from_bits(word(i)));
+	(hsla[3] >= 0.99 && hsla.iter().all(|v| (0.0..=1.0).contains(v))).then_some(hsla)
+}
+
 pub(super) unsafe fn describe(out: *const u8) -> Vec<(&'static str, String)> {
 	let word = |offset: usize| unsafe { out.add(offset).cast::<u32>().read_unaligned() };
 	let number = |offset| f32::from_bits(word(offset));

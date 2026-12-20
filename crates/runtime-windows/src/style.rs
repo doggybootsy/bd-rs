@@ -438,11 +438,41 @@ fn discordplus_separates_panels_from_wallpaper() {
 static LIVE_CSS: Mutex<String> = Mutex::new(String::new());
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
-fn settings_palette(engine: &StyleEngine) -> String {
+fn settings_palette(engine: &StyleEngine, native: crate::phoenix_layout::settings::Appearance) -> String {
 	use std::fmt::Write;
 	// Same background roles as Discord's own settings surfaces. Leave
 	// explicit sheet and custom CSS declarations at their higher origins.
-	let mut vars = String::from(".theme-dark {");
+	let mut vars = String::from(".theme-dark, .theme-light {");
+	if let Some([h, s, l, _]) = native.page {
+		let bg = crate::d3d::hsl_hex(h, s, l);
+		let _ = write!(vars, "--bd-bg:{bg};--bd-selected:{bg};--bd-hover:{bg};");
+		if l > 0.5 {
+			vars.push_str(
+				"--bd-heading:#202225;--bd-text:#313338;--bd-muted:#53565c;--bd-border:rgba(0,0,0,0.12);--bd-off:#777b84;",
+			);
+		} else {
+			vars.push_str("--bd-border:rgba(255,255,255,0.09);");
+		}
+		let [ch, cs, cl, _] =
+			native
+				.card
+				.filter(|c| (c[2] > 0.5) == (l > 0.5))
+				.unwrap_or([h, s, (l - 0.035).max(0.), 1.]);
+		let card = crate::d3d::hsl_hex(ch, cs, cl);
+		let _ = write!(vars, "--bd-card:{card};--bd-field:{card};");
+	}
+	let mut tree = OwnedTree::default();
+	let mut root = NodeData::new("div");
+	root.classes.push(
+		if native.page.is_some_and(|p| p[2] > 0.5) {
+			"theme-light"
+		} else {
+			"theme-dark"
+		}
+		.into(),
+	);
+	let root = tree.add(None, root);
+	let parent = engine.compute(tree.node(root), None);
 	for (name, token) in [
 		("bg", "bg-secondary"),
 		("selected", "bg-secondary"),
@@ -452,7 +482,10 @@ fn settings_palette(engine: &StyleEngine) -> String {
 		("accent", "accent"),
 		("ok", "accent"),
 	] {
-		let css = element_style(engine, [token], 0, None);
+		let mut node = NodeData::new("div");
+		node.id = Some(token.into());
+		let child = tree.add(Some(root), node);
+		let css = engine.compute(tree.node(child), Some(&parent));
 		if let Some(Value::Color(Color::Rgba(c))) = css.get(P::BackgroundColor) {
 			let [r, g, b] = [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8);
 			let _ = write!(vars, "--bd-{name}:rgba({r},{g},{b},{});", c.a);
@@ -463,7 +496,7 @@ fn settings_palette(engine: &StyleEngine) -> String {
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
-pub(super) fn settings_sheets() -> Option<[String; 4]> {
+pub(super) fn settings_sheets(native: crate::phoenix_layout::settings::Appearance) -> Option<[String; 4]> {
 	let guard = STYLER.lock().ok()?;
 	let styler = guard.as_ref()?;
 	let mut theme = String::from(BRIDGE);
@@ -482,7 +515,7 @@ pub(super) fn settings_sheets() -> Option<[String; 4]> {
 		theme.push_str(BUNDLED);
 	}
 	Some([
-		settings_palette(&styler.engine),
+		settings_palette(&styler.engine,native),
 		theme,
 		custom,
 		LIVE_CSS.lock().ok()?.clone(),
@@ -677,9 +710,37 @@ fn scoped_anonymous_foregrounds() {
 
 #[cfg(all(test,target_arch="x86_64",feature="phoenix-layout"))]
 #[test]
-fn settings_use_clearvision_roles(){
- let mut engine=new_engine();
- engine.add_sheet(Origin::Theme,"clearvision",include_str!("../../../themes/clearvision-background.native.theme.css"));
- let css=settings_palette(&engine);
- for value in ["--bd-bg:rgba(18,33,57,1)","--bd-card:rgba(11,22,42,1)","--bd-accent:rgba(39,128,230,1)"]{assert!(css.contains(value),"{css}");}
+fn settings_use_clearvision_roles() {
+	let mut engine = new_engine();
+	engine.add_sheet(
+		Origin::Theme,
+		"clearvision",
+		include_str!("../../../themes/clearvision-background.native.theme.css"),
+	);
+	let css = settings_palette(&engine, Default::default());
+	for value in [
+		"--bd-bg:rgba(18,33,57,1)",
+		"--bd-card:rgba(11,22,42,1)",
+		"--bd-accent:rgba(39,128,230,1)",
+	] {
+		assert!(css.contains(value), "{css}");
+	}
+}
+
+#[cfg(all(test, target_arch = "x86_64", feature = "phoenix-layout"))]
+#[test]
+fn appearance_changes_without_a_theme() {
+	use crate::phoenix_layout::settings::Appearance;
+	let engine = StyleEngine::new();
+	for (lightness, expected) in [(0.0, "#000000"), (0.2, "#333333"), (1.0, "#ffffff")] {
+		let css = settings_palette(
+			&engine,
+			Appearance {
+				page: Some([0., 0., lightness, 1.]),
+				card: None,
+			},
+		);
+		assert!(css.contains(&format!("--bd-bg:{expected};")));
+		assert_eq!(css.contains("--bd-heading:#202225"), lightness > 0.5);
+	}
 }

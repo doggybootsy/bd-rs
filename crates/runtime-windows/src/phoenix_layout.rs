@@ -468,6 +468,11 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize)
 			}
 			return;
 		}
+		if let Some(name) = entry.key().last().and_then(|id| id.name.as_deref()) {
+			unsafe {
+				settings::appearance(name, out);
+			}
+		}
 		for &(offset, word) in &layout.0 {
 			if offset + 4 <= STYLE_SIZE {
 				unsafe { out.add(offset).cast::<u32>().write_unaligned(word) };

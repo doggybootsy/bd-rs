@@ -12,7 +12,7 @@
  let mut removing=$state(String::new());
  let cards=$derived(themes(panel.model.get(),query.clone(),desc,sort));
 </script>
-<div class="surface theme-dark" id="user-settings-content-anchor" tabindex="0" onkeydown={move |e| {if e.key.as_deref()==Some("escape"){panel.page.set(0);}}}>
+<div class="surface" class:theme-dark={!panel.light.get()} class:theme-light={panel.light.get()} id="user-settings-content-anchor" tabindex="0" onkeydown={move |e| {if e.key.as_deref()==Some("escape"){panel.page.set(0);}}}>
  {#if panel.page.get()>0}
  <div id="user-settings-content" class="page bd-settings bd-vars" style={panel.content.get()}>
   <div class="header" id="bd-settings-header">

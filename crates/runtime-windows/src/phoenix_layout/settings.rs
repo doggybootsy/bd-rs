@@ -29,6 +29,36 @@ static POSITION: Mutex<Option<([f32; 4], Instant)>> = Mutex::new(None);
 
 static ROOT: Mutex<Option<Instant>> = Mutex::new(None);
 
+// These are native GPUI roles, sampled before CSS refinement. Keep
+// their revision separate so changing Appearance never reloads theme files.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Appearance {
+	pub page: Option<[f32; 4]>,
+	pub card: Option<[f32; 4]>,
+}
+static APPEARANCE: Mutex<Appearance> = Mutex::new(Appearance { page: None, card: None });
+pub(super) fn appearance_info() -> Value {
+	let native = *APPEARANCE.lock().unwrap();
+	let rgb = |[h, s, l, _]: [f32; 4]| crate::d3d::hsl_hex(h, s, l);
+	json!({"page":native.page.map(rgb),"card":native.card.map(rgb)})
+}
+pub(super) unsafe fn appearance(name: &str, out: *const u8) {
+	let page = match name {
+		"user-panels" => true,
+		"friends-main" | "friends-active-now" | "chat-messages-section" => false,
+		_ => return,
+	};
+	let Some(fill) = (unsafe { super::paint::solid_background(out) }) else {
+		return;
+	};
+	let mut state = APPEARANCE.lock().unwrap();
+	if page {
+		state.page = Some(fill)
+	} else {
+		state.card = Some(fill)
+	}
+}
+
 fn dir() -> &'static Path {
 	THEMES.get().unwrap()
 }
@@ -299,12 +329,17 @@ fn serve(owner: HWND) -> io::Result<()> {
 		if sidebar::dismissed() && !last.is_null() {
 			writeln!(writer, "{}", json!({"page":0}))?;
 		}
-		let version = super::VERSION.load(Ordering::Acquire);
+		let appearance = *APPEARANCE.lock().unwrap();
+		let version = (super::VERSION.load(Ordering::Acquire), appearance);
 		if !last.is_null()
 			&& revision != Some(version)
-			&& let Some(sheets) = crate::style::settings_sheets()
+			&& let Some(sheets) = crate::style::settings_sheets(appearance)
 		{
-			writeln!(writer, "{}", json!({"sheets":sheets}))?;
+			writeln!(
+				writer,
+				"{}",
+				json!({"sheets":sheets,"light":appearance.page.is_some_and(|p|p[2]>0.5)})
+			)?;
 			revision = Some(version);
 		}
 		for request in rx.try_iter() {

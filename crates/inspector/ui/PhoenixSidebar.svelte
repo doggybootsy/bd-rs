@@ -6,7 +6,7 @@
  struct Props { panel:Panel }
  let Props { panel }=$props();
 </script>
-<div class="theme-dark">
+<div class="bd-side" class:theme-dark={!panel.light.get()} class:theme-light={panel.light.get()}>
  <div id="user-settings-sidebar">
   <div id="user-settings-sidebar-scroller" class="bd-vars">
    <div id="bd-heading"><text>BetterDiscord</text><div class="grow"></div><svg src={icon("refresh")} class="refresh" onclick={move |_|send("refresh","")} /></div>
@@ -23,8 +23,8 @@
  </div>
 </div>
 <style>
-.theme-dark, #user-settings-sidebar, #user-settings-sidebar-scroller {display:flex;flex-direction:column;width:100%;height:100%;}
-.theme-dark {font-family:"Segoe UI";font-size:15px;color:#a5a7af;--bd-selected:#1d2027;--bd-hover:#20232b;--bd-heading:#fbfbfb;}
+.bd-side, #user-settings-sidebar, #user-settings-sidebar-scroller {display:flex;flex-direction:column;width:100%;height:100%;}
+.bd-side {font-family:"Segoe UI";font-size:15px;color:var(--bd-muted);--bd-muted:#a5a7af;--bd-selected:#1d2027;--bd-hover:#20232b;--bd-heading:#fbfbfb;}
 #user-settings-sidebar-scroller {padding:6px 0;gap:4px;}
 #bd-heading,.bd-row {display:flex;flex-direction:row;align-items:center;gap:9px;padding:0 10px;}
 #bd-heading {height:26px;font-size:12px;font-weight:600;}

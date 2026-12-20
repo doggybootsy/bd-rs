@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
 	pub page: State<usize>,
+	pub light: State<bool>,
 	pub draft: State<String>,
 	pub original: State<Option<String>>,
 
@@ -16,6 +17,7 @@ impl Panel {
 	fn new() -> Self {
 		Panel {
 			page: State::new(0),
+			light: State::new(false),
 			draft: State::new(String::new()),
 			original: State::new(None),
 
@@ -95,6 +97,15 @@ unsafe extern "system" fn sidebar_proc(
 	};
 	unsafe {
 		if msg == WM_APP + 0x3bd {
+			// Only the latest clip and position matter. Never replay a backlog of
+			// intermediate positions over the already-scrolled native list.
+			let (mut w, mut l) = (w, l);
+			let mut next = MSG::default();
+			while PeekMessageW(&mut next, hwnd, msg, msg, PM_REMOVE) != 0 {
+				w = next.wParam;
+				l = next.lParam;
+			}
+
 			if l == 0 {
 				ShowWindow(hwnd, SW_HIDE);
 				return 0;
@@ -226,6 +237,7 @@ pub fn run() {
 								panel.page.set(page as usize);
 							}
 							if let Some(v) = msg.get("sheets") {
+								panel.light.set(msg["light"].as_bool().unwrap_or(false));
 								sheets = Some(v.clone());
 							}
 							if let Some(v) = msg.get("position") {
@@ -439,6 +451,21 @@ mod tests {
 			settle(&mut body);
 			assert_eq!(background(&body, ".card"), Rgba::from_u8(r, 22, 42, 1.0));
 		}
+		panel.light.set(true);
+		for ui in [&mut side, &mut body] {
+			ui.set_stylesheet_at(
+				Origin::Compat,
+				"settings",
+				".theme-light{--bd-bg:#ffffff;--bd-selected:#eeeeee;}",
+			);
+			settle(ui);
+			assert_eq!(ui.query(".theme-light").unwrap().len(), 1);
+			assert!(ui.query(".theme-dark").unwrap().is_empty());
+		}
+		assert_eq!(
+			background(&body, "#user-settings-content"),
+			Rgba::from_u8(255, 255, 255, 1.)
+		);
 		panel.page.set(0);
 		settle(&mut body);
 		assert!(body.query("#user-settings-content").unwrap().is_empty());

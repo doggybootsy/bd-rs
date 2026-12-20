@@ -454,6 +454,14 @@ GPUI windows owned by Phoenix and rendered by the settings host. They are
 separate from Phoenix's private GPUI tree. The runtime forwards the visible
 row bounds and observes native navigation without consuming the click.
 
+Before applying BD rules, the Windows adapter observes opaque GPUI fills
+on `user-panels` (page) and `friends-main`, `friends-active-now` or
+`chat-messages-section` (cards). These are proxies for Discord's palette.
+The inspector method `settings.appearance` returns the sampled RGB colors,
+or null for a role that has not been painted yet. The host chooses its
+light or dark class from the page fill. This does not read the user's
+Appearance preference directly.
+
 The settings palette maps `#bg-secondary` to the page and selected row,
 `#bg-primary` to cards and fields, and `#accent` to actions. Explicit theme,
 Custom CSS and inspector styles take precedence in that order. For example,
@@ -478,3 +486,11 @@ backgrounds and selected row, scroll through the bottom of the list, and
 click Clips again. Opening a native page must hide the BD page even when
 Phoenix stayed in the foreground. Test a temporary inspector override
 and clear it before leaving the profile.
+
+Windows 2.0.101989 verification, 2026-12-20. With both BD themes disabled,
+the inspector reported page #202024 and card #1a1a1e. Temporary overrides
+on the source nodes changed their computed styles without changing the
+captured native colors. Clearing the overrides restored both original fills.
+The host coalesces queued placement messages. It still presents separately
+from Phoenix, so a scroll frame can diverge. Live Appearance switching and
+fast scrolling remain unverified on this revision.

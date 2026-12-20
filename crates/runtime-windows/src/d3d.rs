@@ -276,7 +276,7 @@ fn check_map_flag() {
 	}
 }
 
-fn hsl_hex(h: f32, s: f32, l: f32) -> String {
+pub(crate) fn hsl_hex(h: f32, s: f32, l: f32) -> String {
 	let a = s * l.min(1.0 - l);
 	let k = |n: f32| {
 		let k = (n + h * 12.0) % 12.0;
