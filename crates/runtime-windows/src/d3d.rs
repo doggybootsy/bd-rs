@@ -654,6 +654,26 @@ fn friends_body([left, top, right, bottom]: [u32; 4], [x, y, w, h]: [f32; 4], ma
 		&& near(y + h + margins[2] as f32 + padding[2] as f32, bottom)
 }
 
+fn composer_fade([x, y, w, h]: [f32; 4], [left, top, width, height]: [f32; 4], padding: [u32; 4]) -> bool {
+	let [_, east, _, west] = padding.map(|v| v as f32);
+	// The backing can extend into the field. Its outer edges follow the
+	// composer padding, even when the scroll viewport has a different origin.
+	h > 0. && h < height && y <= top + 1. && y + h >= top - 1.
+		&& x >= left - west - 1. && x <= left + 1.
+		&& x + w >= left + width - 1. && x + w <= left + width + east + 1.
+}
+
+#[test]
+fn composer_fade_tracks_field_instead_of_scroll_mask() {
+	let field = [375., 684., 593., 58.];
+	let matches = |rect| composer_fade(rect, field, [5, 5, 10, 5]);
+	assert!(matches([370., 679., 603., 16.]));
+	assert!(matches([375., 674., 593., 16.]));
+	assert!(!matches([370., 630., 603., 16.]));
+	assert!(!matches([370., 679., 96., 16.]));
+	assert!(!matches([370., 679., 603., 78.]));
+}
+
 unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 	unsafe {
 		let frame = FRAME.fetch_add(1, Ordering::Relaxed);
@@ -663,6 +683,7 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 		let mut panels = crate::background::Panels::default();
 		let mut messages = Vec::new();
 		let mut composer = None;
+		let mut field = None;
 		for i in 0..count {
 			let q = quads.add(i * 40);
 			survey(q, frame);
@@ -701,6 +722,7 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 				if let Some(id) = surface_id(x, y, w, h, f(32), token) {
 					if id == "composer-edge" && composer.is_none() {
 						composer = Some([x, w].map(|value| value.round() as u32));
+						field = Some([x, y, w, h]);
 					}
 					// The native member surface is drawn over its parent. Keep
 					// the original bounds for content clipping and inset only the fill.
@@ -771,6 +793,20 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 				}
 			}
 			apply_border(q, &style);
+		}
+		if let Some(field) = field
+			&& crate::style::node_style("composer-backing", 0).is_some_and(|s| s.hsla[3] == 0.)
+			&& let Some(area) = crate::style::node_style("composer-area", 0)
+		{
+			for quad in std::slice::from_raw_parts_mut(quads, count * 40).chunks_exact_mut(40) {
+				if quad[10] != 1 { continue; }
+				let rect = [2, 3, 4, 5].map(|i| f32::from_bits(quad[i]));
+				if composer_fade(rect, field, area.padding) {
+					static FIRST: std::sync::Once = std::sync::Once::new();
+					FIRST.call_once(|| log_line(&format!("composer: removed backing gradient {rect:?} at {field:?}")));
+					quad[5] = 0;
+				}
+			}
 		}
 		panels.publish();
 		crate::background::composer(composer);

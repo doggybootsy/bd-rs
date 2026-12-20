@@ -102,6 +102,7 @@
 	}
 	#welcome-edit { background-color: #7e205f; }
 	#composer-area {
+		background-color: transparent;
 		/* Match the space reserved by the scrollable message document. */
 		margin-right: var(--chat-scrollbar-gutter);
 		padding: var(--composer-gap) var(--half-gap) var(--app-padding);
