@@ -32,7 +32,7 @@ pub struct ListClips {
 
 impl ListClips {
 	pub fn apply_batch(mut self, words: &mut [u32], stride: usize) {
-		if stride == 28 && let Some(([start, upper, end, lower], _)) = self.lists[3] {
+		if matches!(stride, 28 | 30) && let Some(([start, upper, end, lower], _)) = self.lists[3] {
 			for glyph in words.chunks_exact(stride) {
 				let [left, top, width, height] = [14, 15, 16, 17].map(|index| f32::from_bits(glyph[index]));
 				if (left - start as f32).abs() <= 1.0 && width > (end - start) as f32 * 0.5
@@ -83,6 +83,17 @@ impl ListClips {
 		for (index, entry) in self.lists.iter().enumerate() {
 			let Some((outer, inner)) = *entry else { continue };
 			let [start, upper, end, lower] = outer.map(|value| value as f32);
+			// Rounded message fills arrive as several small masks, including
+			// antialiased edge strips. Clip each piece without moving the row.
+			if index == 3 && words.len() == 40 && words[10] == 0
+				&& (image_left - inner[0] as f32).abs() <= 1.0
+				&& image_width > (end - start) * 0.5 && image_left + image_width < inner[2] as f32 - 1.0
+				&& image_top < lower && left >= image_left - 1.0 && left + width <= image_left + image_width + 1.0
+				&& top >= image_top - 1.0 && top + height <= image_top + image_height + 1.0
+			{
+				words[mask + 3] = height.min((inner[3] as f32 - top).max(0.)).to_bits();
+				return;
+			}
 			if index == 3 && bounds == 10 && left > inner[0] as f32 + 1.0 && left + width <= end && width > (end - start) * 0.5
 				&& top >= upper && top < lower && self.glyph_bottom == Some(top + height) {
 				words[mask + 3] = (inner[3] as f32 - top).max(0.0).to_bits();
@@ -115,9 +126,10 @@ impl ListClips {
 			// The composer backing begins at the top of its padding. The field
 			// itself begins at the bottom of the themed message gutter.
 			// A gradient can also end at the field after the composer is inset.
-			let inset_fade = index == 3 && (image_left - inner[0] as f32).abs() <= 1.0
+			let inset_fade = index == 3 && image_left >= start - 1.0 && image_left <= inner[0] as f32 + 1.0
 				&& image_left + image_width <= end + 1.0
-				&& (image_top + image_height - lower).abs() <= 1.0;
+				&& ((image_top + image_height - lower).abs() <= 1.0
+					|| (image_top - inner[3] as f32).abs() <= 1.0);
 			let at_footer = (image_top - lower).abs() <= 1.0
 				|| (index == 3 && (image_top - inner[3] as f32).abs() <= 1.0);
 			if words.len() == 40 && words[10] == 1
@@ -746,6 +758,21 @@ fn shifted_dm_avatar_masks_stop_at_the_panel_edge() {
 }
 
 #[test]
+fn split_message_fill_stops_above_input() {
+	let mut theme = Backdrops::default();
+	theme.0[4] = Some(Fill { color: [0; 3], alpha: 0., corners: [0.; 4], margins: [0, 5, 10, 5], padding: [0; 4] });
+	let mut bounds = [[0; 4]; 6];
+	bounds[4] = [370, 82, 989, 684];
+	let clips = theme.list_clips(bounds);
+	for (y, top, height, expected) in [(678., 681.15, 41.85, 0.), (566., 570., 153., 104.)] {
+		let mut quad = [0; 40];
+		quad[2..10].copy_from_slice(&[375., y, 593., 468., 379.8, top, 583.39, height].map(f32::to_bits));
+		clips.apply(&mut quad);
+		assert_eq!(f32::from_bits(quad[9]), expected);
+	}
+}
+
+#[test]
 fn padded_composer_fade_stops_at_the_message_gutter() {
 	let mut theme = Backdrops::default();
 	theme.0[4] = Some(Fill { color: [0; 3], alpha: 0., corners: [0.; 4], margins: [0, 5, 10, 5], padding: [0; 4] });
@@ -755,6 +782,10 @@ fn padded_composer_fade_stops_at_the_message_gutter() {
 	let mut fade = [0; 40];
 	fade[2..10].copy_from_slice(&[375., 789., 805., 16., 370., 82., 826., 791.].map(f32::to_bits));
 	fade[10] = 1;
+	clips.apply(&mut fade);
+	assert_eq!(fade[5], 0);
+	fade[3] = 795f32.to_bits();
+	fade[5] = 16f32.to_bits();
 	clips.apply(&mut fade);
 	assert_eq!(fade[5], 0);
 	for (top, width, expected) in [(795., 826., 0.), (805., 826., 0.), (795., 96., 78.), (825., 826., 78.)] {
