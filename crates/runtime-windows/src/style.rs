@@ -431,7 +431,17 @@ fn discordplus_separates_panels_from_wallpaper() {
 	engine.add_sheet(Origin::Theme, "Discord+", include_str!("../../../themes/discordplus-background.native.theme.css"));
 	let root = compute(&engine, "root", 0).unwrap();
 	assert_eq!(root.hsla[3], 0.0);
-	assert_eq!(compute(&engine, "friends-main", 0).unwrap().margins, [0, 10, 0, 5]);
+	let friends = compute(&engine, "friends-main", 0).unwrap();
+	assert_eq!(friends.margins, [0, 10, 0, 5]);
+	assert_eq!(friends.padding, [5, 0, 10, 0]);
+	assert_eq!(friends.hsla[3], 0.0);
+	let body = element_style(&engine, ["app-body"], 0, None);
+	for prop in [P::PaddingTop, P::PaddingBottom] {
+		assert!(body.get(prop).is_none());
+	}
+	for id in ["friends-tab-panel", "friends-active-now"] {
+		assert_eq!(compute(&engine, id, 0).unwrap().hsla[3], 0.8);
+	}
 	let sidebar = compute(&engine, "sidebar-panel", 0).unwrap();
 	assert_eq!(sidebar.hsla[3], 0.8);
 	assert_eq!(sidebar.radius, Some(10.0));

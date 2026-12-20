@@ -12,20 +12,26 @@
 	}
 
 	#window-controls { margin-right: var(--app-padding); }
-	#app-body { padding-bottom: var(--app-padding); padding-top: var(--half-gap); }
 	#friends-main {
 		width: auto;
 		height: 100%;
 		flex-grow: 1;
 		min-width: 0;
 		min-height: 0;
-		background-color: rgba(10, 4, 9, 0.8);
-		border-radius: var(--panel-radius);
+		/* Keep vertical insets inside the full-height Friends box. */
+		padding: var(--half-gap) 0 var(--app-padding);
 		margin: 0 var(--app-padding) 0 var(--half-gap);
-	}
-	#friends-header, #friends-main > * > #el, #friends-active-now {
 		background-color: transparent;
 	}
+	#friends-header, #friends-main > * > #el, #friends-tab-panel, #friends-active-now {
+		background-color: rgba(10, 4, 9, 0.8);
+	}
+	#friends-header, #friends-main > * > #el {
+		border-top-left-radius: var(--panel-radius);
+		border-top-right-radius: var(--panel-radius);
+	}
+	#friends-tab-panel { border-bottom-left-radius: var(--panel-radius); }
+	#friends-active-now { border-bottom-right-radius: var(--panel-radius); }
 	#friend > #leyline\:\:hosted\:\:clickable\:\:Clickable > * {
 		background-color: #7e205f;
 		border-radius: var(--panel-radius);
