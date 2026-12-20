@@ -82,6 +82,13 @@ pub struct Panels([Option<([u32; 4], f32)>; 3], Option<u32>, Option<u32>);
 static PANELS: Mutex<Panels> = Mutex::new(Panels::EMPTY);
 
 impl Panels {
+	// Use the measured main column, including on partial uploads where the
+	// parent quad is absent. The Friends body starts below its native header.
+	pub fn friends_column(&self) -> Option<[u32; 4]> {
+		if !FRIENDS.load(Ordering::Relaxed) { return None; }
+		self.0[1].or_else(|| PANELS.lock().ok()?.0[1]).map(|(rect, _)| rect)
+	}
+
 	const EMPTY: Self = Self([None; 3], None, None);
 
 	fn bounds(&self, width: u32, height: u32) -> Option<[[u32; 4]; 6]> {

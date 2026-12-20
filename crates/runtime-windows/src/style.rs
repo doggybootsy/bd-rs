@@ -440,10 +440,13 @@ fn discordplus_separates_panels_from_wallpaper() {
 		assert!(body.get(prop).is_none());
 	}
 	for id in ["friends-tab-panel", "friends-active-now"] {
-		assert_eq!(compute(&engine, id, 0).unwrap().hsla[3], 0.8);
+		assert_eq!(compute(&engine, id, 0).unwrap().hsla[3], 0.0);
 	}
 	let sidebar = compute(&engine, "sidebar-panel", 0).unwrap();
 	assert_eq!(sidebar.hsla[3], 0.8);
+	for id in ["friends-body", "user-panels", "server-rail"] {
+		assert_eq!(compute(&engine, id, 0).unwrap().hsla, sidebar.hsla);
+	}
 	assert_eq!(sidebar.radius, Some(10.0));
 	assert_eq!(sidebar.margins, [5, 5, 10, 5]);
 	assert_eq!(sidebar.padding, [0, 4, 0, 4]);

@@ -139,7 +139,7 @@ unsafe fn unmap_with(real: UnmapFn, this: *mut c_void, resource: *mut c_void, su
 				recolor_glyphs(data as *mut u32, desc.byte_width as usize / 112);
 			}
 			if desc.misc_flags & MISC_STRUCTURED != 0 && desc.stride != 0 {
-				if matches!(desc.stride, 96 | 112 | 160) && desc.byte_width % desc.stride == 0
+				if matches!(desc.stride, 96 | 112 | 120 | 160) && desc.byte_width % desc.stride == 0
 					&& let Some(clips) = crate::background::list_clips() {
 					let words = std::slice::from_raw_parts_mut(data as *mut u32, desc.byte_width as usize / 4);
 					if desc.stride == 96 {
@@ -622,6 +622,25 @@ fn overlapping_row_fades_preserve_animation_progress() {
 	}
 }
 
+#[test]
+fn friends_body_tracks_window_and_theme_insets() {
+	for width in [1461, 1463, 1100] {
+		let column = [370, 33, width, 873];
+		let fits = |r| friends_body(column, r, [0, 10, 0, 5], [5, 0, 10, 0]);
+		assert!(fits([375., 87., width as f32 - 385., 776.]));
+		assert!(!fits([375., 87., 360., 776.]));
+		assert!(!fits([375., 38., width as f32 - 385., 49.]));
+	}
+}
+
+fn friends_body([left, top, right, bottom]: [u32; 4], [x, y, w, h]: [f32; 4], margins: [u32; 4], padding: [u32; 4]) -> bool {
+	let near = |a: f32, b: u32| (a - b as f32).abs() <= 1.0;
+	y > top as f32 + padding[0] as f32 && y < bottom as f32
+		&& near(x - margins[3] as f32 - padding[3] as f32, left)
+		&& near(x + w + margins[1] as f32 + padding[1] as f32, right)
+		&& near(y + h + margins[2] as f32 + padding[2] as f32, bottom)
+}
+
 unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 	unsafe {
 		let frame = FRAME.fetch_add(1, Ordering::Relaxed);
@@ -647,6 +666,18 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			}
 			if *q.add(10) == 0 && f(15) >= 0.99 {
 				let token = token_id([f(12), f(13), f(14), f(15)], w, h);
+				if token == Some("bg-primary")
+					&& let Some(column) = panels.friends_column()
+					&& let Some(parent) = crate::style::node_style("friends-main", 0)
+					&& friends_body(column, [x, y, w, h], parent.margins, parent.padding)
+					&& let Some(body) = crate::style::node_style("friends-body", 0)
+				{
+					restyle_surface(q, "friends-body", [x, y, w, h]);
+					for (k, radius) in body.corners.iter().enumerate() {
+						*q.add(32 + k) = radius.to_bits();
+					}
+					continue;
+				}
 				if let Some(id) = surface_id(x, y, w, h, f(32), token) {
 					if id == "composer-edge" && composer.is_none() {
 						composer = Some([x, w].map(|value| value.round() as u32));

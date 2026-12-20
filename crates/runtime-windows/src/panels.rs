@@ -52,6 +52,9 @@ impl ListClips {
 			(24, _) => (12, 16),
 			(28, 2) if words[3] == 0 || f32::from_bits(words[3]).abs() >= 1.0 => (2, 10),
 			(28, _) => (10, 14),
+			// Phoenix also submits extended monochrome sprites. The atlas,
+			// bounds, mask and transform prefix match the 28-word layout.
+			(30, 1) => (10, 14),
 			_ => return,
 		};
 		let read = |offset| f32::from_bits(words[offset]);
@@ -87,10 +90,16 @@ impl ListClips {
 			// horizontal clip and local origin belong to the native element.
 			if index == 1 && image_left >= start && image_left + image_width <= end
 				&& left >= start - 1.0 && left + width <= end + 1.0
-				&& top >= upper && top < lower && image_top < lower
+				&& top >= upper && top < lower
 				&& top + height > inner[3] as f32 && width < (end - start) * 0.5
 			{
-				words[mask + 3] = (inner[3] as f32 - top).max(0.0).to_bits();
+				let clipped = (inner[3] as f32 - top).max(0.0);
+				words[mask + 3] = clipped.to_bits();
+				#[cfg(not(test))]
+				if words.len() == 30 {
+					static FIRST: std::sync::Once = std::sync::Once::new();
+					FIRST.call_once(|| crate::d3d::log_line(&format!("DM glyph clip: top={top} height={height} clipped={clipped}")));
+				}
 				return;
 			}
 			let spans_header_and_footer = top < upper - 1.0 && top + height >= lower && left + width >= end - 1.0;
@@ -656,5 +665,26 @@ fn friends_keeps_sidebar_clips_without_a_second_chat_fill() {
 			clips.apply(&mut words);
 			assert_eq!(f32::from_bits(words[mask + 3]), expected);
 		}
+	}
+}
+
+#[test]
+fn dm_scroll_replay_clips_extended_glyphs_in_both_directions() {
+	let mut theme = Backdrops::default();
+	theme.0[2] = Some(Fill { color: [0; 3], alpha: 0.8, corners: [10.; 4], margins: [5, 5, 10, 5], padding: [0; 4] });
+	let mut bounds = [[0; 4]; 6];
+	bounds[2] = [73, 33, 370, 807];
+	let clips = theme.list_clips(bounds);
+	for y in (760..807).chain((760..807).rev()) {
+		let mut glyph = [0; 30];
+		glyph[0] = 1;
+		glyph[10..18].copy_from_slice(&[133., y as f32 + 1., 8., 14., 133., y as f32, 101., 20.].map(f32::to_bits));
+		glyph[22] = 1f32.to_bits();
+		glyph[25] = 1f32.to_bits();
+		let original = glyph;
+		clips.apply_batch(&mut glyph, 30);
+		assert_eq!(f32::from_bits(glyph[17]), (797 - y).clamp(0, 20) as f32);
+		assert_eq!(glyph[..17], original[..17]);
+		assert_eq!(glyph[18..], original[18..]);
 	}
 }

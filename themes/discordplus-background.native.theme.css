@@ -6,6 +6,7 @@
 @media (platform: desktop) {
 	.theme-dark {
 		--panel-radius: 10px;
+		--panel-fill: rgba(10, 4, 9, 0.8);
 		--app-padding: 10px;
 		--half-gap: 5px;
 		--panel-padding: 4px;
@@ -25,15 +26,18 @@
 		margin: 0 var(--app-padding) 0 var(--half-gap);
 		background-color: transparent;
 	}
-	#friends-header, #friends-main > * > #el, #friends-tab-panel, #friends-active-now {
-		background-color: rgba(10, 4, 9, 0.8);
+	#friends-header, #friends-main > * > #el, #friends-body {
+		background-color: var(--panel-fill);
 	}
 	#friends-header, #friends-main > * > #el {
 		border-top-left-radius: var(--panel-radius);
 		border-top-right-radius: var(--panel-radius);
 	}
-	#friends-tab-panel { border-bottom-left-radius: var(--panel-radius); }
-	#friends-active-now { border-bottom-right-radius: var(--panel-radius); }
+	#friends-body {
+		border-bottom-left-radius: var(--panel-radius);
+		border-bottom-right-radius: var(--panel-radius);
+	}
+	#friends-tab-panel, #friends-active-now { background-color: transparent; }
 	#friend > #leyline\:\:hosted\:\:clickable\:\:Clickable > * {
 		background-color: #7e205f;
 		border-radius: var(--panel-radius);
@@ -51,7 +55,7 @@
 	#sidebar-panel,
 	#channel-header,
 	#members-panel {
-		background-color: rgba(10, 4, 9, 0.8);
+		background-color: var(--panel-fill);
 		border-radius: var(--panel-radius);
 	}
 
@@ -96,8 +100,8 @@
 	}
 
 	#user-panels {
-		background-color: #200b16;
-		border-radius: 10px;
+		background-color: var(--panel-fill);
+		border-radius: var(--panel-radius);
 	}
 
 	#composer-edge,
