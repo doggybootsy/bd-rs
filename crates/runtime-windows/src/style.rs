@@ -150,8 +150,14 @@ pub fn refresh() -> bool {
 		#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
 		crate::phoenix_layout::invalidate();
 		styler.cache.clear();
+		#[cfg(windows)]
+		let selected: Vec<_> = styler.sheets.iter().map(|s| s.path.clone()).collect();
+		let count = styler.sheets.len();
+		drop(guard);
+		#[cfg(windows)]
+		crate::background::select_wallpaper(selected.iter().map(PathBuf::as_path));
 		crate::layout::invalidate();
-		crate::d3d::log_line(&format!("themes: {} file(s){}", styler.sheets.len(), if want_fallback { " + bundled Nocturne" } else { "" }));
+		crate::d3d::log_line(&format!("themes: {} file(s){}", count, if want_fallback { " + bundled Nocturne" } else { "" }));
 	}
 	changed
 }

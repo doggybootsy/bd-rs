@@ -257,6 +257,7 @@ pub(super) fn ensure(path: &std::path::Path) -> std::io::Result<()> {
 				crate::cursor::refresh(true);
 				Ok(Value::Null)
 			}
+			"settings.frames" => Ok(super::sidebar::stats()),
 			"settings.appearance" => Ok(super::settings::appearance_info()),
 			"runtime.info" => Ok(
 				json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"phoenix_build":null,"exe":std::env::current_exe().ok(),"uptime_ms":started.elapsed().as_millis() as u64,"frames":0,"hooks":[{"name":"GPUI styles","ok":true,"detail":"Windows native element scopes"}]}),

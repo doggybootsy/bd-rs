@@ -15,6 +15,9 @@
 		--accent: #38a0b9;
 	}
 
+	#friends-main { background-color: transparent; }
+	#friends-header, #friends-main > * > #el { background-color: var(--bg-4); }
+
 	#root, #titlebar, #bg-tertiary { background-color: var(--bg-3); }
 	#sidebar-nav, #members-list, #chat-messages-section { background-color: var(--bg-4); }
 	#server-rail, #sidebar-panel, #members-panel, #chat-panel, #channel-header {

@@ -510,3 +510,13 @@ clipping and then closes and reopens the inspector in the same process.
 ```powershell
 cargo test --locked -p inspector --bin bd-inspector inspector_lifetime -- --ignored --test-threads=1
 ```
+
+### Windows settings frame diagnostics and theme images
+
+The sidebar reserves space in Phoenix layout above the Developer row. Its final paint position is submitted at the first native draw on the UI thread, with a window message fallback if no draw occurs. A busy settings host gets coalesced updates and a synchronous retry after 250 ms, even during a continuous gesture. The sidebar and page still use owned GPUI windows in the shared inspector helper. Their presentation is independent of the Phoenix swap chain.
+
+The authenticated inspector method `settings.frames` reports cumulative placement counts. `native_draw` and `message_fallback` describe where a placement was committed. `async_host` counts placements queued to the helper. These counters do not measure display latency.
+
+For `example.native.theme.css` (also when enabled from a `.disabled` file), place `example.native.png`, `.jpg` or `.jpeg` beside it. The last active stylesheet with a companion wins, in that extension order. Without a companion the existing background configuration applies. Replacing the image in place requires a restart or switching away and back to reload the source. Cached textures can persist until restart.
+
+On Phoenix 2.0.101989 the Friends navigation fill is on `#friends-main > * > #el`. The named header selector alone misses it. With Discord+ the live inspector reported alpha 0 for the parent and 0.8 for the navigation fill, with independent button and tab fills.

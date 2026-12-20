@@ -11,6 +11,9 @@
 		--panel-padding: 4px;
 	}
 
+	#friends-main { background-color: transparent; }
+	#friends-header, #friends-main > * > #el { background-color: rgba(10, 4, 9, 0.8); }
+
 	#root,
 	#sidebar-nav,
 	#members-list,

@@ -149,6 +149,7 @@ impl Panels {
 }
 
 struct Scaled {
+	wallpaper: Option<PathBuf>,
 	card_style: Option<Fill>,
 	cards: Option<Cards>,
 	backdrops: Backdrops,
@@ -196,6 +197,7 @@ pub fn images(words: &[u32]) {
 }
 
 struct State {
+	wallpaper: Option<PathBuf>,
 	backdrops: Option<Backdrops>,
 	tint: [u8; 3],
 	source: Option<image::RgbaImage>,
@@ -203,10 +205,39 @@ struct State {
 	scaled: Vec<Scaled>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { backdrops: None, tint: [0; 3], source: None, loaded: false, scaled: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { wallpaper: None, backdrops: None, tint: [0; 3], source: None, loaded: false, scaled: Vec::new() });
 
 const FORMATS_BGRA: [u32; 3] = [87, 90, 91];
 const FORMATS_RGBA: [u32; 3] = [27, 28, 29];
+
+/// A sibling image follows the enabled stylesheet. A disabled-by-default
+/// file still has the same companion when explicitly enabled in Settings.
+fn companion(sheet: &std::path::Path, ext: &str) -> Option<PathBuf> {
+	let name = sheet.file_name()?.to_str()?;
+	let stem = name.strip_suffix(".disabled").unwrap_or(name).strip_suffix(".theme.css")?;
+	Some(sheet.with_file_name(format!("{stem}.{ext}")))
+}
+
+pub(crate) fn select_wallpaper<'a>(sheets: impl DoubleEndedIterator<Item = &'a std::path::Path>) {
+	let path = sheets.rev().find_map(|sheet| {
+		["png", "jpg", "jpeg"].into_iter().filter_map(|ext| companion(sheet, ext)).find(|p| p.is_file())
+	});
+	let mut state = STATE.lock().unwrap();
+	if path != state.wallpaper {
+		state.wallpaper = path;
+		state.source = None;
+		state.loaded = false;
+	}
+}
+
+#[test]
+fn companion_follows_theme_enablement() {
+	use std::path::Path;
+	for name in ["example.native.theme.css", "example.native.theme.css.disabled"] {
+		assert_eq!(companion(Path::new(name), "png").unwrap(), Path::new("example.native.png"));
+	}
+	assert!(companion(Path::new("custom.css"), "png").is_none());
+}
 
 fn picture_path() -> Option<PathBuf> {
 	if let Some(path) = std::env::var_os("BD_BACKGROUND") {
@@ -221,7 +252,7 @@ fn load(state: &mut State) {
 		return;
 	}
 	state.loaded = true;
-	let Some(path) = picture_path() else { return };
+	let Some(path) = state.wallpaper.clone().or_else(picture_path) else { return };
 	match image::open(&path) {
 		Ok(img) => {
 			log_line(&format!("background: loaded {} ({}x{})", path.display(), img.width(), img.height()));
@@ -610,10 +641,11 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 		if damage == [0, 0, width, height] && let Some(bounds) = panels.bounds(width, height) {
 			crate::layout::observe(bounds);
 		}
+		let wallpaper = state.wallpaper.clone();
 		let tint = state.tint;
 		let backdrops = state.backdrops.unwrap_or_default();
 		let card_style = card_style.filter(|_| panels.2.is_some());
-		if let Some(hit) = state.scaled.iter_mut().find(|s| s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
+		if let Some(hit) = state.scaled.iter_mut().find(|s| s.wallpaper == wallpaper && s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
 			hit.refresh_cards(context, damage);
 			return Some(hit.texture);
 		}
@@ -661,7 +693,7 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 			return None;
 		}
 		log_line(&format!("background: painting {w}x{h} (format {format}, shade {})", f32::from_bits(shade)));
-		let mut scaled = Scaled { device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
+		let mut scaled = Scaled { wallpaper, device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
 		scaled.refresh_cards(context, damage);
 		state.scaled.push(scaled);
 		Some(texture as usize)

@@ -19,6 +19,7 @@ mod inspector;
 mod paint;
 pub(crate) mod settings;
 mod sidebar;
+pub(crate) use sidebar::drawn;
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static VERSION: AtomicUsize = AtomicUsize::new(1);
 static LITERALS: OnceLock<&'static [u8]> = OnceLock::new();

@@ -3,7 +3,7 @@
 use super::settings::ROOM;
 use std::sync::{
 	Mutex,
-	atomic::{AtomicBool, AtomicIsize, Ordering::*},
+	atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering::*},
 };
 use windows_sys::Win32::{
 	Foundation::*,
@@ -12,11 +12,60 @@ use windows_sys::Win32::{
 	UI::{HiDpi::GetDpiForWindow, Shell::*, WindowsAndMessaging::*},
 };
 static CAPABLE: AtomicBool = AtomicBool::new(false);
-// Do not keep waiting on a busy renderer. Retry after a quiet interval.
+// Do not keep waiting on a busy renderer. Retry periodically even during continuous scrolling.
 static BACKOFF: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static HOST: AtomicIsize = AtomicIsize::new(0);
 static DISMISS: AtomicBool = AtomicBool::new(false);
-static LAST: Mutex<Option<(usize, isize)>> = Mutex::new(None);
+type Placement = Option<(usize, isize)>;
+#[derive(Default)]
+struct Frame {
+	applied: Placement,
+	next: Placement,
+}
+impl Frame {
+	fn stage(&mut self, pos: Placement) -> bool {
+		let was_pending = self.next != self.applied;
+		self.next = pos;
+		!was_pending && self.next != self.applied
+	}
+	fn take(&mut self) -> Option<Placement> {
+		if self.next == self.applied {
+			return None;
+		}
+		self.applied = self.next;
+		Some(self.applied)
+	}
+}
+static FRAME: Mutex<Frame> = Mutex::new(Frame {
+	applied: None,
+	next: None,
+});
+static PENDING: AtomicBool = AtomicBool::new(false);
+static FALLBACK: AtomicU32 = AtomicU32::new(0);
+static DRAWN: AtomicUsize = AtomicUsize::new(0);
+static DEFERRED: AtomicUsize = AtomicUsize::new(0);
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
+static DRAW_THREAD: AtomicU32 = AtomicU32::new(0);
+pub(super) fn stats() -> serde_json::Value {
+	let parent = crate::cursor::main_window();
+	let ui = unsafe { GetWindowThreadProcessId(parent, std::ptr::null_mut()) };
+	serde_json::json!({"native_draw":DRAWN.load(Relaxed),"message_fallback":DEFERRED.load(Relaxed),"async_host":QUEUED.load(Relaxed),"draw_on_ui_thread":ui!=0 && DRAW_THREAD.load(Relaxed)==ui})
+}
+/// GPUI can compute several candidate positions before submitting one
+/// frame. Commit the final one after the first native draw on its UI thread.
+pub(crate) fn drawn() {
+	if DRAW_THREAD.load(Relaxed) == 0 {
+		DRAW_THREAD.store(unsafe { GetCurrentThreadId() }, Relaxed);
+	}
+	if !PENDING.load(Acquire) {
+		return;
+	}
+	let owner = crate::cursor::main_window();
+	if !owner.is_null() && unsafe { GetWindowThreadProcessId(owner, std::ptr::null_mut()) == GetCurrentThreadId() } {
+		flush(true);
+	}
+}
+
 // Private message to the verified bd-inspector sidebar.
 const PLACE: u32 = WM_APP + 0x3bd;
 pub fn attach(hwnd: HWND, pid: u32, sync: bool) {
@@ -41,10 +90,15 @@ pub fn hide() {
 			PostMessageW(hwnd, PLACE, 0, 0);
 		}
 	}
-	*LAST.lock().unwrap() = None;
+	PENDING.store(false, Release);
+	*FRAME.lock().unwrap() = Frame::default();
 	*BACKOFF.lock().unwrap() = None;
 }
 unsafe extern "system" fn navigation(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, id: usize, _: usize) -> LRESULT {
+	if msg != 0 && msg == FALLBACK.load(Acquire) {
+		flush(false);
+		return 0;
+	}
 	if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_XBUTTONDOWN) {
 		DISMISS.store(true, Release);
 	}
@@ -80,6 +134,10 @@ pub fn place([x, row, width, _]: [f32; 4], [_, top, _, height]: [f32; 4]) {
 			if SetWindowSubclass(parent, Some(navigation), navigation as *const () as usize, 0) == 0 {
 				return;
 			}
+			FALLBACK.store(
+				RegisterWindowMessageW(windows_sys::w!("BetterDiscord.Phoenix.Settings.Frame.1")),
+				Release,
+			);
 			INSTALLED.store(true, Relaxed);
 		}
 		let scale = GetDpiForWindow(parent) as f32 / 96.;
@@ -97,12 +155,35 @@ pub fn place([x, row, width, _]: [f32; 4], [_, top, _, height]: [f32; 4]) {
 			(px(top) - y).max(0),
 			px(row.min(top + height)) - y,
 		);
-		if *LAST.lock().unwrap() == pos {
-			return;
+		let schedule = FRAME.lock().unwrap().stage(pos);
+		if schedule {
+			PENDING.store(true, Release);
+			let msg = FALLBACK.load(Acquire);
+			if msg == 0 || PostMessageW(parent, msg, 0, 0) == 0 {
+				flush(false);
+			}
 		}
-		// Submit before Phoenix finishes this paint. Never hold the placement
-		// lock across a window call. Bound a stalled host to one short wait,
-		// then use its coalesced queue until the current gesture ends.
+	}
+}
+fn flush(native: bool) {
+	if !PENDING.swap(false, AcqRel) {
+		return;
+	}
+	let Some(pos) = FRAME.lock().unwrap().take() else {
+		return;
+	};
+	let hwnd = HOST.load(Acquire) as HWND;
+	if hwnd.is_null() {
+		return;
+	}
+	if native {
+		DRAWN.fetch_add(1, Relaxed);
+	} else {
+		DEFERRED.fetch_add(1, Relaxed);
+	}
+	unsafe {
+		// Bound a stalled host to one short wait per retry interval. Queued
+		// updates must not keep pushing the retry deadline forward.
 		let (w, l) = pos.unwrap_or_default();
 		let mut applied = 0;
 		let syncing = CAPABLE.load(Acquire)
@@ -113,11 +194,14 @@ pub fn place([x, row, width, _]: [f32; 4], [_, top, _, height]: [f32; 4]) {
 		let sent = syncing
 			&& SendMessageTimeoutW(hwnd, PLACE + 1, w, l, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2, &mut applied) != 0
 			&& applied == 1;
-		if !sent && CAPABLE.load(Acquire) {
+		if syncing && !sent {
 			*BACKOFF.lock().unwrap() = Some(std::time::Instant::now());
 		}
-		if sent || PostMessageW(hwnd, PLACE, w, l) != 0 {
-			*LAST.lock().unwrap() = pos;
+		if !sent {
+			QUEUED.fetch_add(1, Relaxed);
+			if PostMessageW(hwnd, PLACE, w, l) == 0 {
+				*FRAME.lock().unwrap() = Frame::default();
+			}
 		}
 	}
 }
@@ -129,4 +213,20 @@ fn signed_origin_and_partial_clip() {
 	assert_eq!(size as u64, 82 << 48 | 162 << 16 | 220);
 	assert!(geometry(0, 0, 220, 162, 0, -1).is_none());
 	assert!(geometry(0, 0, 220, 162, 162, 162).is_none());
+}
+
+#[test]
+fn commit_only_final_paint_position() {
+	let mut f = Frame::default();
+	let a = Some((1, 2));
+	let b = Some((3, 4));
+	assert!(f.stage(a));
+	assert!(!f.stage(b));
+	assert_eq!(f.take(), Some(b));
+	assert_eq!(f.take(), None);
+	assert!(f.stage(a));
+	assert!(!f.stage(b));
+	assert_eq!(f.take(), None);
+	assert!(f.stage(None));
+	assert_eq!(f.take(), Some(None));
 }

@@ -950,6 +950,8 @@ macro_rules! entry_points {
 					let real: DrawFn = std::mem::transmute(ORIGINALS[3][$i].load(Ordering::Acquire));
 					if issue {
 						real(this, a, b, c, d);
+						#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+						crate::phoenix_layout::drawn();
 						crate::background::after_draw(this, [a, b, c, d], restore.is_some());
 						if let Some(state) = restore {
 							crate::background::restore_blend(this, state);
