@@ -380,6 +380,12 @@ Live check (2026-12-13): text could still reach the composer gutter during scrol
 
 On retest, the composer icons remained visible with members hidden, the profile covered the input, and search stayed inside the header. The Friends footer gutter was clear. BetterDirect and Hide Member List tooltips crossed column boundaries intact. The voice-participant tooltip and individual frames during the slide remain unverified. Regression tests cover split masks, repeated clipping, split damage and composer-driven widths, not presentation.
 
+### Resize checks for wallpaper themes
+
+When the root changes size, the renderer moves cached account and composer edges with the bottom of the window and the member column with its right side. This covers partial paints that contain only a newly exposed strip. A translucent native account panel can also supply its current position. The wallpaper cache keeps at most four scaled entries, with in-flight copies retaining their textures until the copy is submitted.
+
+For a resize regression check, compare the account and composer positions on the `background: painting` lines before and after growing, shrinking and restoring Phoenix. With unchanged controls, their distances from the bottom should stay constant. Check that the channel background reaches the account gutter, the member background follows the right edge, and neither list draws through the bottom gutter.
+
 ### Windows native inspector and paint (experimental)
 
 Build runtime-windows with the phoenix-layout feature. The same executable hash and

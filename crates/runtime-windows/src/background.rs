@@ -169,6 +169,24 @@ pub struct Panels([Option<([u32; 4], f32)>; 3], Option<u32>, Option<u32>);
 static PANELS: Mutex<Panels> = Mutex::new(Panels::EMPTY);
 
 impl Panels {
+	// Resize damage can contain only the newly exposed strip. Move cached
+	// bottom/right anchors before either clipping or wallpaper composition.
+	fn resized(mut self, [old_w, old_h]: [u32; 2], [w, h]: [u32; 2]) -> Self {
+		if old_w == 0 || old_h == 0 || w == 0 || h == 0 { return Self::EMPTY; }
+		let bottom = |y: u32| h.saturating_sub(old_h.saturating_sub(y));
+		let right = |x: u32| w.saturating_sub(old_w.saturating_sub(x));
+		for (i, entry) in self.0.iter_mut().enumerate() {
+			let Some((rect, _)) = entry else { continue };
+			rect[3] = bottom(rect[3]);
+			if i == 2 { rect[0] = right(rect[0]); }
+			if i != 0 { rect[2] = right(rect[2]); }
+			if rect[2] <= rect[0] || rect[3] <= rect[1] { *entry = None; }
+		}
+		self.1 = self.1.map(bottom);
+		self.2 = self.2.map(bottom);
+		self
+	}
+
 	// Use the measured main column, including on partial uploads where the
 	// parent quad is absent. The Friends body starts below its native header.
 	pub fn friends_column(&self) -> Option<[u32; 4]> {
@@ -220,7 +238,8 @@ impl Panels {
 	}
 
 	pub fn publish(mut self) {
-		self.include_account(ACCOUNT_TOP.load(Ordering::Relaxed));
+		let cached = PANELS.lock().unwrap().1;
+		self.include_account(cached.unwrap_or_else(|| ACCOUNT_TOP.load(Ordering::Relaxed)));
 		UPLOAD_PANELS.set(self);
 	}
 
@@ -265,6 +284,15 @@ impl Panels {
 	}
 }
 
+// Keep the GPU texture alive through the copy even if another render
+// context evicts its cache entry during a resize.
+struct WallpaperTexture(usize);
+impl Drop for WallpaperTexture {
+	fn drop(&mut self) {
+		unsafe { release(self.0 as *mut c_void) };
+	}
+}
+
 struct Scaled {
 	welcome: Option<([u32; 4], Fill)>,
 	friends_body: Option<([u32; 4], Fill)>,
@@ -279,7 +307,7 @@ struct Scaled {
 	width: u32,
 	height: u32,
 	format: u32,
-	texture: usize,
+	texture: std::sync::Arc<WallpaperTexture>,
 }
 
 impl Scaled {
@@ -293,7 +321,7 @@ impl Scaled {
 		let region = [left, top, 0, right, bottom, 1];
 		unsafe {
 			let update: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void, *const c_void, u32, u32) = std::mem::transmute(slot(context, 48));
-			update(context, self.texture as *mut c_void, 0, region.as_ptr().cast(), pixels.as_ptr().cast(), (right - left) * 4, 0);
+			update(context, self.texture.0 as *mut c_void, 0, region.as_ptr().cast(), pixels.as_ptr().cast(), (right - left) * 4, 0);
 		}
 	}
 }
@@ -399,7 +427,13 @@ pub fn root_uploaded(w: f32, h: f32) {
 		state.backdrops = Some(backdrops);
 		state.tint = tint;
 		SHADE.store(shade, Ordering::Relaxed);
-		*ROOT.lock().unwrap() = (w as u32, h as u32);
+		let mut root = ROOT.lock().unwrap();
+		let size = (w as u32, h as u32);
+		if *root != size {
+			let mut panels = PANELS.lock().unwrap();
+			*panels = panels.resized([root.0, root.1], [size.0, size.1]);
+			*root = size;
+		}
 		PENDING.store(true, Ordering::Release);
 	} else {
 		SEPARATED.store(false, Ordering::Relaxed);
@@ -459,6 +493,23 @@ fn shade_table(alpha: f32) -> [u8; 256] {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[test]
+	fn resize_strips_move_cached_anchors_before_a_full_paint() {
+		let original = Panels([Some(([73, 33, 370, 752], 0.)), Some(([370, 33, 1254, 752], 0.)),
+			Some(([989, 82, 1254, 752], 0.))], Some(686), Some(684));
+		let mut panel = original;
+		let mut previous = [1254, 752];
+		for size @ [w, h] in [[1786, 1146], [1197, 922], [1197, 501], [1254, 752]] {
+			panel = panel.resized(previous, size).resolve(Panels::EMPTY, [0, h - 10, w, h], size);
+			let bounds = panel.bounds(w, h).unwrap();
+			assert_eq!(bounds[1][3], h - 66);
+			assert_eq!(bounds[2][3], h - 66);
+			assert_eq!(bounds[4], [370, 82, w - 265, h - 68]);
+			assert_eq!(bounds[5], [w - 265, 82, w, h]);
+			previous = size;
+		}
+		assert!(panel == original);
+	}
 	#[test]
 	fn translucent_account_keeps_the_navigation_boundary_on_redraw() {
 		let mut frame = Panels::default();
@@ -755,7 +806,7 @@ unsafe fn paint(context: *mut c_void, blended: bool) -> bool {
 						let start_x = source[0] + (left - rect[0]);
 						let start_y = source[1] + (top - rect[1]);
 						let region = [start_x, start_y, 0, start_x + (right - left), start_y + (bottom - top), 1];
-						copy(context, target, 0, left, top, 0, texture as *mut c_void, 0, region.as_ptr().cast());
+						copy(context, target, 0, left, top, 0, texture.0 as *mut c_void, 0, region.as_ptr().cast());
 					}
 					FRAME_PAINTED.with_borrow_mut(|targets| targets.entry(key).or_default().record(rect));
 					painted = true;
@@ -767,7 +818,7 @@ unsafe fn paint(context: *mut c_void, blended: bool) -> bool {
 	}
 }
 
-unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: u32, damage: [u32; 4]) -> Option<usize> {
+unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: u32, damage: [u32; 4]) -> Option<std::sync::Arc<WallpaperTexture>> {
 	let card_style = Fill::from_theme("message-card");
 	let welcome = WELCOME.with_borrow(|state| {
 		state.icon?;
@@ -810,7 +861,7 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 		let card_style = card_style.filter(|_| !friends && panels.2.is_some());
 		if let Some(hit) = state.scaled.iter_mut().find(|s| s.welcome == welcome && s.friends_body == friends_body && s.wallpaper == wallpaper && s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
 			hit.refresh_cards(context, damage);
-			return Some(hit.texture);
+			return Some(hit.texture.clone());
 		}
 		crate::hover::event(|| format!("rebuild {width}x{height}"));
 		let (w, h) = (width, height);
@@ -863,11 +914,15 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 			log_line(&format!("background: CreateTexture2D {w}x{h} format {format} failed {hr:#x}"));
 			return None;
 		}
-		log_line(&format!("background: painting {w}x{h} (format {format}, shade {})", f32::from_bits(shade)));
-		let mut scaled = Scaled { welcome, friends_body, wallpaper, device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
+		log_line(&format!("background: painting {w}x{h} (format {format}, shade {}) account {:?} composer {:?}", f32::from_bits(shade), panels.1, panels.2));
+		let texture = std::sync::Arc::new(WallpaperTexture(texture as usize));
+		let mut scaled = Scaled { welcome, friends_body, wallpaper, device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture.clone() };
 		scaled.refresh_cards(context, damage);
+		// One cached image per intermediate drag size otherwise retains
+		// both the GPU texture and the backing pixels indefinitely.
+		if state.scaled.len() >= 4 { state.scaled.remove(0); }
 		state.scaled.push(scaled);
-		Some(texture as usize)
+		Some(texture)
 	}
 }
 

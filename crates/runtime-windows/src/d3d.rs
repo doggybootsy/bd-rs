@@ -792,6 +792,15 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 				map_quad(q);
 				continue;
 			}
+			// GPUI may have already applied the translucent account fill.
+			// Read its live position without recolouring it or applying alpha twice.
+			if *q.add(10) == 0 && (0.0..0.99).contains(&f(15))
+				&& surface_id(x, y, w, h, f(32), None) == Some("user-panels")
+				&& let Some(style) = crate::style::node_style("user-panels", 0)
+				&& style.hsla.iter().enumerate().all(|(k, value)| (f(12 + k) - value).abs() < 0.0001)
+			{
+				panels.record("user-panels", [x, y, w, h], f(14), f(15));
+			}
 			if *q.add(10) == 0 && f(15) >= 0.99 {
 				let token = token_id([f(12), f(13), f(14), f(15)], w, h);
 				if token == Some("bg-primary")
