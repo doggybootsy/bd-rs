@@ -11,8 +11,18 @@
 		--panel-padding: 4px;
 	}
 
-	#friends-main { background-color: transparent; }
-	#friends-header, #friends-main > * > #el { background-color: rgba(10, 4, 9, 0.8); }
+	#friends-main {
+		background-color: rgba(10, 4, 9, 0.8);
+		border-radius: var(--panel-radius);
+		margin: var(--half-gap) var(--app-padding) var(--app-padding) var(--half-gap);
+	}
+	#friends-header, #friends-main > * > #el, #friends-active-now {
+		background-color: transparent;
+	}
+	#friend > #leyline\:\:hosted\:\:clickable\:\:Clickable > * {
+		background-color: #7e205f;
+		border-radius: var(--panel-radius);
+	}
 
 	#root,
 	#sidebar-nav,

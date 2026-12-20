@@ -519,4 +519,4 @@ The authenticated inspector method `settings.frames` reports cumulative placemen
 
 For `example.native.theme.css` (also when enabled from a `.disabled` file), place `example.native.png`, `.jpg` or `.jpeg` beside it. The last active stylesheet with a companion wins, in that extension order. Without a companion the existing background configuration applies. Replacing the image in place requires a restart or switching away and back to reload the source. Cached textures can persist until restart.
 
-On Phoenix 2.0.101989 the Friends navigation fill is on `#friends-main > * > #el`. The named header selector alone misses it. With Discord+ the live inspector reported alpha 0 for the parent and 0.8 for the navigation fill, with independent button and tab fills.
+On Phoenix 2.0.101989 the Friends navigation fill is on `#friends-main > * > #el`. The named header selector alone misses it. Discord+ uses a single tint on the shared Friends panel. The live inspector reported alpha 0.8 on the parent, zero on navigation and Active Now, and the theme accent on both friend actions. The parent had 10px corners and 5/10/10/5px margins.
