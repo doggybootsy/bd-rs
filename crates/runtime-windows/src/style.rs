@@ -444,6 +444,13 @@ fn discordplus_separates_panels_from_wallpaper() {
 	}
 	let sidebar = compute(&engine, "sidebar-panel", 0).unwrap();
 	assert_eq!(sidebar.hsla[3], 0.8);
+	assert_eq!(compute(&engine, "chat-panel", 0).unwrap().hsla[3], 0.);
+	assert!(compute(&engine, "message-card", 0).is_none());
+	let item = compute(&engine, "chat-item", 0).unwrap();
+	assert_eq!(item.hsla, sidebar.hsla);
+	assert_eq!(item.corners, sidebar.corners);
+	assert_eq!(item.margins, [0, 5, 5, 5]);
+	assert_eq!(compute(&engine, "composer-backing", 0).unwrap().hsla[3], 0.);
 	for id in ["friends-body", "user-panels", "server-rail"] {
 		assert_eq!(compute(&engine, id, 0).unwrap().hsla, sidebar.hsla);
 	}

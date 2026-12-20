@@ -110,7 +110,11 @@ impl ListClips {
 			let inside_column = (image_left >= start - 1.0 || index == 0) && image_left + image_width <= end + 1.0;
 			let scoped = index != 3 && inside_column && left >= start - 1.0 && left + width <= end + 1.0
 				&& top >= upper - 1.0 && top < lower && (index == 0 || !compact || bounds == 10);
-			if words.len() == 40 && words[10] == 1 && (image_top - lower).abs() <= 1.0
+			// The composer backing begins at the top of its padding. The field
+			// itself begins at the bottom of the themed message gutter.
+			let at_footer = (image_top - lower).abs() <= 1.0
+				|| (index == 3 && (image_top - inner[3] as f32).abs() <= 1.0);
+			if words.len() == 40 && words[10] == 1 && at_footer
 				&& (image_left - start).abs() <= 1.0 && image_width > (end - start) * 0.5 && image_height < image_width
 				&& (index == 0 || index == 3) {
 				words[5] = 0;
@@ -731,5 +735,21 @@ fn shifted_dm_avatar_masks_stop_at_the_panel_edge() {
 		avatar[12..20].copy_from_slice(&[100., 789., 32., 32., 73., top, 297., height].map(f32::to_bits));
 		clips.apply_batch(&mut avatar, 24);
 		assert_eq!(f32::from_bits(avatar[17]) + f32::from_bits(avatar[19]), 797.);
+	}
+}
+
+#[test]
+fn padded_composer_fade_stops_at_the_message_gutter() {
+	let mut theme = Backdrops::default();
+	theme.0[4] = Some(Fill { color: [0; 3], alpha: 0., corners: [0.; 4], margins: [0, 5, 10, 5], padding: [0; 4] });
+	let mut bounds = [[0; 4]; 6];
+	bounds[4] = [370, 82, 1196, 805];
+	let clips = theme.list_clips(bounds);
+	for (top, width, expected) in [(795., 826., 0.), (805., 826., 0.), (795., 96., 78.), (825., 826., 78.)] {
+		let mut quad = [0; 40];
+		quad[2..10].copy_from_slice(&[370., top, width, 78., 370., top, width, 78.].map(f32::to_bits));
+		quad[10] = 1;
+		clips.apply(&mut quad);
+		assert_eq!(f32::from_bits(quad[5]), expected);
 	}
 }

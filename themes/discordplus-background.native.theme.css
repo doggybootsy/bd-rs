@@ -71,17 +71,30 @@
 		border-top-right-radius: 0;
 	}
 
-	#message-card {
-		background-color: rgba(31, 10, 24, 0.8);
-		border-radius: var(--half-gap);
-		margin: 0 var(--half-gap) var(--half-gap);
-		padding-top: var(--app-padding);
-	}
-
+	/* Keep the wallpaper clear between native rows and above short histories. */
 	#chat-panel {
-		background-color: rgba(31, 10, 24, 0.8);
-		border-radius: var(--panel-radius);
+		background-color: transparent;
 		margin: 0 var(--half-gap) var(--app-padding);
+	}
+	/* Compensate for the measured overlap with the composer backing. */
+	#chat-messages-document { padding-bottom: 16px; }
+	#chat-item {
+		width: auto;
+		background-color: var(--panel-fill);
+		border-radius: var(--panel-radius);
+		margin: 0 var(--half-gap) var(--half-gap);
+	}
+	#empty-message-header {
+		background-color: var(--panel-fill);
+		border-radius: var(--panel-radius);
+		padding: var(--half-gap) var(--app-padding);
+	}
+	#welcome-edit { background-color: #7e205f; }
+	#composer-area {
+		padding: var(--app-padding) var(--half-gap);
+	}
+	#composer-backing, #composer-area #composer-field {
+		background-color: transparent;
 	}
 
 	#bg-tertiary {
@@ -105,7 +118,7 @@
 	#composer-edge,
 	#composer-field {
 		background-color: #2b0e21;
-		border-radius: 10px;
+		border-radius: var(--panel-radius);
 	}
 
 	#bg-floating,
