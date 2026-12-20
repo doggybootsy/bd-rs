@@ -54,7 +54,8 @@ impl ListClips {
 			(28, _) => (10, 14),
 			// Phoenix also submits extended monochrome sprites. The atlas,
 			// bounds, mask and transform prefix match the 28-word layout.
-			(30, 1) => (10, 14),
+			// The first word is draw order, not a sprite type.
+			(30, _) => (10, 14),
 			_ => return,
 		};
 		let read = |offset| f32::from_bits(words[offset]);
@@ -683,9 +684,19 @@ fn dm_scroll_replay_clips_extended_glyphs_in_both_directions() {
 	let mut bounds = [[0; 4]; 6];
 	bounds[2] = [73, 33, 370, 807];
 	let clips = theme.list_clips(bounds);
-	for y in (760..807).chain((760..807).rev()) {
+	// Adjacent letters from one live DM row had different draw orders.
+	let mut pair = [0; 60];
+	for (i, glyph) in pair.chunks_exact_mut(30).enumerate() {
+		glyph[0] = i as u32 + 1;
+		glyph[10..18].copy_from_slice(&[133. + i as f32 * 8., 796., 7., 7., 133., 788., 42., 20.].map(f32::to_bits));
+	}
+	clips.apply_batch(&mut pair, 30);
+	assert_eq!([pair[17], pair[47]], [9f32.to_bits(); 2]);
+
+	let positions = (760..807).chain((760..807).rev());
+	for (order, y) in [1, 2, 3, 5, 12].into_iter().flat_map(|order| positions.clone().map(move |y| (order, y))) {
 		let mut glyph = [0; 30];
-		glyph[0] = 1;
+		glyph[0] = order;
 		glyph[10..18].copy_from_slice(&[133., y as f32 + 1., 8., 14., 133., y as f32, 101., 20.].map(f32::to_bits));
 		glyph[22] = 1f32.to_bits();
 		glyph[25] = 1f32.to_bits();
@@ -706,4 +717,19 @@ fn friends_body_rounds_both_lower_corners_only() {
 	assert_eq!([at(5, 5), at(54, 5), at(30, 34)], [40; 3]);
 	assert_eq!([at(5, 34), at(54, 34), at(30, 35)], [200; 3]);
 	for x in 0..10 { assert_eq!(at(5 + x, 34), at(54 - x, 34)); }
+}
+
+#[test]
+fn shifted_dm_avatar_masks_stop_at_the_panel_edge() {
+	let mut theme = Backdrops::default();
+	theme.0[2] = Some(Fill { color: [0; 3], alpha: 0.8, corners: [10.; 4], margins: [5, 5, 10, 5], padding: [0; 4] });
+	let mut bounds = [[0; 4]; 6];
+	bounds[2] = [73, 33, 370, 807];
+	let clips = theme.list_clips(bounds);
+	for (top, height) in [(82., 741.), (130., 668.), (130., 673.), (130., 682.), (130., 694.), (130., 709.), (140., 705.), (154., 691.)] {
+		let mut avatar = [0; 24];
+		avatar[12..20].copy_from_slice(&[100., 789., 32., 32., 73., top, 297., height].map(f32::to_bits));
+		clips.apply_batch(&mut avatar, 24);
+		assert_eq!(f32::from_bits(avatar[17]) + f32::from_bits(avatar[19]), 797.);
+	}
 }

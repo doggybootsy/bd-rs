@@ -414,6 +414,37 @@ fn id_encodings_and_spilled_paths() {
 	assert_eq!(request_path(window, long.as_ptr() as usize, false).unwrap().0.len(), 37);
 }
 
+// Phoenix scrolls cached list content within the native viewport. Match
+// that viewport to the visible panel before GPUI calculates the scroll range.
+#[derive(Default)]
+struct Navigation {
+	bottom: f32,
+	account: f32,
+}
+
+impl Navigation {
+	fn padding(&self, native: f32, gutter: u32) -> Option<f32> {
+		if self.account <= 0. || self.account >= self.bottom || gutter == 0 {
+			return None;
+		}
+		Some(native.max(self.bottom - self.account + gutter as f32))
+	}
+}
+thread_local! { static NAV: RefCell<Navigation> = RefCell::new(Navigation::default()); }
+
+#[test]
+fn native_navigation_reserves_account_and_gutter() {
+	let mut nav = Navigation::default();
+	assert_eq!(nav.padding(50., 10), None);
+	nav.bottom = 873.;
+	nav.account = 807.;
+	assert_eq!(nav.padding(50., 10), Some(76.));
+	assert_eq!(nav.padding(80., 10), Some(80.));
+	nav.account = 650.;
+	assert_eq!(nav.padding(50., 7), Some(230.));
+	assert_eq!(nav.padding(50., 0), None);
+}
+
 unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize) {
 	let Some((mut path, anonymous)) = request_path(
 		window,
@@ -490,6 +521,27 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize)
 				&& let Some(bounds) = inspector::rect(hitbox, std::mem::offset_of!(gpui::Hitbox, bounds))
 			{
 				crate::background::account_bounds(bounds);
+				NAV.with_borrow_mut(|n| n.account = bounds[1]);
+			}
+			if name == "workspace" && hitbox != 0
+				&& let Some([_, y, _, h]) = inspector::rect(hitbox, std::mem::offset_of!(gpui::Hitbox, bounds))
+			{
+				NAV.with_borrow_mut(|n| n.bottom = y + h);
+			}
+			if name == "channels"
+				&& entry.key().iter().any(|id| id.name.as_deref() == Some("sidebar-nav"))
+				&& let Some(panel) = crate::style::surface_style("sidebar-panel", 0)
+			{
+				let offset = std::mem::offset_of!(gpui::Style, padding.bottom);
+				let field = unsafe { out.add(offset) };
+				if unsafe { field.cast::<u32>().read_unaligned() } == 0 {
+					let value = unsafe { field.add(4).cast::<f32>() };
+					let native = unsafe { value.read_unaligned() };
+					let gutter = panel.margins[2].saturating_add(panel.padding[2]);
+					if let Some(px) = NAV.with_borrow(|n| n.padding(native, gutter)) {
+						unsafe { value.write_unaligned(px) };
+					}
+				}
 			}
 			if name != "us-Developer"
 				|| entry
