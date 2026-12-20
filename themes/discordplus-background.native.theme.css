@@ -11,10 +11,17 @@
 		--panel-padding: 4px;
 	}
 
+	#window-controls { margin-right: var(--app-padding); }
+	#app-body { padding-bottom: var(--app-padding); padding-top: var(--half-gap); }
 	#friends-main {
+		width: auto;
+		height: 100%;
+		flex-grow: 1;
+		min-width: 0;
+		min-height: 0;
 		background-color: rgba(10, 4, 9, 0.8);
 		border-radius: var(--panel-radius);
-		margin: var(--half-gap) var(--app-padding) var(--app-padding) var(--half-gap);
+		margin: 0 var(--app-padding) 0 var(--half-gap);
 	}
 	#friends-header, #friends-main > * > #el, #friends-active-now {
 		background-color: transparent;

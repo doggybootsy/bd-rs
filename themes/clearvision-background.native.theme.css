@@ -6,6 +6,9 @@
  */
 
 @media (platform: desktop) {
+	/* Keep the wallpaper credit from showing through the caption buttons. */
+	#window-controls { background-color: #0a162b; }
+
 	#friends-main { background-color: transparent; }
 	#friends-header, #friends-main > * > #el { background-color: rgba(0, 0, 0, 0.4); }
 

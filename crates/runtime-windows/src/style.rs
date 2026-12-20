@@ -419,11 +419,19 @@ fn midnight_uses_solid_panels_without_message_cards() {
 }
 
 #[test]
+fn clearvision_shields_caption_controls() {
+	let mut engine = new_engine();
+	engine.add_sheet(Origin::Theme, "ClearVision", include_str!("../../../themes/clearvision-background.native.theme.css"));
+	assert_eq!(compute(&engine, "window-controls", 0).unwrap().hsla[3], 1.0);
+}
+
+#[test]
 fn discordplus_separates_panels_from_wallpaper() {
 	let mut engine = new_engine();
 	engine.add_sheet(Origin::Theme, "Discord+", include_str!("../../../themes/discordplus-background.native.theme.css"));
 	let root = compute(&engine, "root", 0).unwrap();
 	assert_eq!(root.hsla[3], 0.0);
+	assert_eq!(compute(&engine, "friends-main", 0).unwrap().margins, [0, 10, 0, 5]);
 	let sidebar = compute(&engine, "sidebar-panel", 0).unwrap();
 	assert_eq!(sidebar.hsla[3], 0.8);
 	assert_eq!(sidebar.radius, Some(10.0));
