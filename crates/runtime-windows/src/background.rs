@@ -18,6 +18,20 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static PENDING: AtomicBool = AtomicBool::new(false);
 static SHADE: AtomicU32 = AtomicU32::new(0);
+static FRIENDS: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(crate) fn observe_view(name: &str) {
+	let friends = match name {
+		"friends-main" => true,
+		"chat-messages-section" | "channel-header" => false,
+		_ => return,
+	};
+	if FRIENDS.swap(friends, Ordering::Relaxed) != friends {
+		log_line(&format!("background: native Friends surfaces={friends}"));
+	}
+}
+
 static SEPARATED: AtomicBool = AtomicBool::new(false);
 static ROOT: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
@@ -305,7 +319,12 @@ pub fn list_clips() -> Option<crate::panels::ListClips> {
 			bounds[5][0] = edge;
 		}
 	}
-	Some(backdrops.list_clips(bounds))
+	let friends = FRIENDS.load(Ordering::Relaxed);
+	if friends {
+		static FIRST: std::sync::Once = std::sync::Once::new();
+		FIRST.call_once(|| log_line(&format!("background: Friends navigation bounds {:?}", bounds[2])));
+	}
+	Some(backdrops.for_view(friends).list_clips(bounds))
 }
 
 pub fn baked_fill(id: &str, lightness: f32, alpha: f32) -> bool {
@@ -643,8 +662,9 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 		}
 		let wallpaper = state.wallpaper.clone();
 		let tint = state.tint;
-		let backdrops = state.backdrops.unwrap_or_default();
-		let card_style = card_style.filter(|_| panels.2.is_some());
+		let friends = FRIENDS.load(Ordering::Relaxed);
+		let backdrops = state.backdrops.unwrap_or_default().for_view(friends);
+		let card_style = card_style.filter(|_| !friends && panels.2.is_some());
 		if let Some(hit) = state.scaled.iter_mut().find(|s| s.wallpaper == wallpaper && s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
 			hit.refresh_cards(context, damage);
 			return Some(hit.texture);

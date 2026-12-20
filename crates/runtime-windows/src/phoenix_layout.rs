@@ -485,6 +485,7 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize)
 			}
 		}
 		if let Some(name) = entry.key().last().and_then(|s| s.name.as_deref()) {
+			crate::background::observe_view(name);
 			if name != "us-Developer"
 				|| entry
 					.key()

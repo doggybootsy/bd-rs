@@ -82,6 +82,17 @@ impl ListClips {
 				words[mask + 3] = (inner[3] as f32 - top).max(0.0).to_bits();
 				return;
 			}
+			// A DM row can have independent avatar, badge and text masks.
+			// Intersect only the bottom edge of nested row masks. Their
+			// horizontal clip and local origin belong to the native element.
+			if index == 1 && image_left >= start && image_left + image_width <= end
+				&& left >= start - 1.0 && left + width <= end + 1.0
+				&& top >= upper && top < lower && image_top < lower
+				&& top + height > inner[3] as f32 && width < (end - start) * 0.5
+			{
+				words[mask + 3] = (inner[3] as f32 - top).max(0.0).to_bits();
+				return;
+			}
 			let spans_header_and_footer = top < upper - 1.0 && top + height >= lower && left + width >= end - 1.0;
 			let viewport = index == 3 && !spans_header_and_footer && (left - start).abs() <= 1.0
 				&& width > (end - start) * 0.5 && width <= end - start + 1.0 && height >= lower - upper;
@@ -322,6 +333,13 @@ impl Backdrops {
 
 	pub fn active(&self) -> bool {
 		self.0.iter().any(Option::is_some)
+	}
+
+	// Friends has native GPUI surfaces for the header, list and activity.
+	// Keep only the shared title and navigation backgrounds on that page.
+	pub fn for_view(mut self, friends: bool) -> Self {
+		if friends { self.0[3..].fill(None); }
+		self
 	}
 
 	pub fn list_clips(&self, bounds: [Rect; 6]) -> ListClips {
@@ -616,4 +634,27 @@ fn gutters_and_rounded_corners_keep_the_original_image() {
 	assert_eq!(pixel(2, 2), [200; 3]);
 	assert_eq!(pixel(10, 10), [64, 56, 48]);
 	for column in 18..22 { assert_eq!(pixel(column, 10), [200; 3]); }
+}
+
+#[test]
+fn friends_keeps_sidebar_clips_without_a_second_chat_fill() {
+	let fill = Fill { color: [0; 3], alpha: 0.8, corners: [10.0; 4], margins: [5, 5, 10, 5], padding: [0; 4] };
+	let all = Backdrops([Some(fill); 6]);
+	let friends = all.for_view(true);
+	assert!(friends.0[..3].iter().all(Option::is_some));
+	assert!(friends.0[3..].iter().all(Option::is_none));
+	assert!(all.for_view(false).chat().is_some());
+	let mut bounds = [[0; 4]; 6];
+	bounds[2] = [73, 33, 370, 807];
+	let clips = friends.list_clips(bounds);
+	for (stride, pos, mask) in [(24, 12, 16), (28, 10, 14), (40, 2, 6)] {
+		for (y, expected) in [(789.0, 8.0), (799.0, 0.0), (807.0, 32.0)] {
+			let mut words = vec![0; stride];
+			let rect = [100.0f32, y, 32.0, 32.0].map(f32::to_bits);
+			words[pos..pos + 4].copy_from_slice(&rect);
+			words[mask..mask + 4].copy_from_slice(&rect);
+			clips.apply(&mut words);
+			assert_eq!(f32::from_bits(words[mask + 3]), expected);
+		}
+	}
 }

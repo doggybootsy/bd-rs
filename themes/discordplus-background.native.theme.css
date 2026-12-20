@@ -11,6 +11,8 @@
 		--panel-padding: 4px;
 	}
 
+	/* Reserve the panel gutter in the native scrolling viewport as well. */
+	#dm-list-box { padding-bottom: var(--app-padding); }
 	#window-controls { margin-right: var(--app-padding); }
 	#friends-main {
 		width: auto;
