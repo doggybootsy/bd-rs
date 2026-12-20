@@ -421,8 +421,13 @@ pub fn list_clips() -> Option<crate::panels::ListClips> {
 		let edge = origin.saturating_add(span).saturating_add(origin.saturating_sub(left));
 		if origin > left && edge <= width {
 			bounds[4][2] = edge;
-			bounds[5][0] = edge;
+			// A member list can be uploaded separately from the composer.
+			// Prefer its own measured viewport to an inferred chat edge.
+			if layout.0[2].is_none() { bounds[5][0] = edge; }
 		}
+	}
+	if let Some((rect, _)) = upload.0[2].or(layout.0[2]) {
+		bounds[5] = rect;
 	}
 	let friends = FRIENDS.load(Ordering::Relaxed);
 	if friends {

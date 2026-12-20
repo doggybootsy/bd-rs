@@ -83,6 +83,17 @@ impl ListClips {
 		for (index, entry) in self.lists.iter().enumerate() {
 			let Some((outer, inner)) = *entry else { continue };
 			let [start, upper, end, lower] = outer.map(|value| value as f32);
+			// Some scrolling rows inherit the entire app body as their mask.
+			// Only constrain primitives inside the member column at its foot.
+			if index == 2 && left <= start && left + width >= end - 1.
+				&& top <= upper && top + height >= lower - 1.
+				&& image_left >= inner[0] as f32 - 1. && image_left + image_width <= end + 1.
+				&& image_top >= upper && image_top < lower && image_top + image_height > inner[3] as f32
+				&& image_height < end - start
+			{
+				words[mask + 3] = (inner[3] as f32 - top).max(0.).to_bits();
+				return;
+			}
 			// Rounded message fills arrive as several small masks, including
 			// antialiased edge strips. Clip each piece without moving the row.
 			if index == 3 && words.len() == 40 && words[10] == 0
@@ -720,6 +731,9 @@ fn member_rows_stay_inside_the_rounded_panel_while_scrolling() {
 			q[mask..mask + 4].copy_from_slice(&[1006., y as f32, 32., 32.].map(f32::to_bits));
 			clips.apply(&mut q);
 			assert_eq!(f32::from_bits(q[mask + 3]), (738 - y).clamp(0, 32) as f32);
+			q[mask..mask + 4].copy_from_slice(&[370., 33., 884., 719.].map(f32::to_bits));
+			clips.apply(&mut q);
+			assert_eq!(f32::from_bits(q[mask + 3]), 705.);
 		}
 	}
 }
