@@ -84,10 +84,12 @@
 		border-radius: var(--panel-radius);
 		margin: 0 var(--half-gap) var(--half-gap);
 	}
-	#empty-message-header {
+	#welcome-section {
+		padding-top: 20px;
 		background-color: var(--panel-fill);
-		border-radius: var(--panel-radius);
-		padding: var(--half-gap) var(--app-padding);
+		margin: 0 var(--half-gap);
+		border-bottom-left-radius: var(--panel-radius);
+		border-bottom-right-radius: var(--panel-radius);
 	}
 	#welcome-edit { background-color: #7e205f; }
 	#composer-area {

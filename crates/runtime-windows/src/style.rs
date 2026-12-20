@@ -448,6 +448,10 @@ fn discordplus_separates_panels_from_wallpaper() {
 	assert!(compute(&engine, "message-card", 0).is_none());
 	let item = compute(&engine, "chat-item", 0).unwrap();
 	assert_eq!(item.hsla, sidebar.hsla);
+	let welcome = compute(&engine, "welcome-section", 0).unwrap();
+	assert_eq!(welcome.hsla, sidebar.hsla);
+	assert_eq!(welcome.corners, [0., 0., 10., 10.]);
+	assert!(compute(&engine, "empty-message-header", 0).is_none());
 	assert_eq!(item.corners, sidebar.corners);
 	assert_eq!(item.margins, [0, 5, 5, 5]);
 	assert_eq!(compute(&engine, "composer-backing", 0).unwrap().hsla[3], 0.);

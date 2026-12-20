@@ -517,6 +517,12 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize)
 		}
 		if let Some(name) = entry.key().last().and_then(|s| s.name.as_deref()) {
 			crate::background::observe_view(name);
+			if matches!(name, "chat-messages-section" | "empty-message-header" | "chat-item" | "chat-rows" | "friends-main") {
+				let bounds = if name == "chat-messages-section" && hitbox != 0 {
+					inspector::rect(hitbox, std::mem::offset_of!(gpui::Hitbox, bounds))
+				} else { None };
+				crate::background::welcome_role(name, bounds);
+			}
 			if name == "user-panels-host" && hitbox != 0
 				&& let Some(bounds) = inspector::rect(hitbox, std::mem::offset_of!(gpui::Hitbox, bounds))
 			{

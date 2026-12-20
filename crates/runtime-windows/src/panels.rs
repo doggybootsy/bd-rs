@@ -11,6 +11,8 @@ pub(crate) struct Fill {
 }
 
 impl Fill {
+	pub fn top_padding(self) -> u32 { self.padding[0] }
+
 	pub fn from_theme(id: &'static str) -> Option<Self> {
 		let style = node_style(id, 0)?;
 		Some(Self { color: style.rgb, alpha: style.hsla[3], corners: style.corners, margins: style.margins, padding: style.padding })

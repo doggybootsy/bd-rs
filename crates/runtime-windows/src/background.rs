@@ -19,6 +19,73 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 static PENDING: AtomicBool = AtomicBool::new(false);
 static SHADE: AtomicU32 = AtomicU32::new(0);
 static ACCOUNT_TOP: AtomicU32 = AtomicU32::new(0);
+#[derive(Default)]
+struct Welcome {
+	viewport: Option<[f32; 4]>,
+	empty: bool,
+	icon: Option<(f32, f32)>,
+}
+
+impl Welcome {
+	fn observe(&mut self, role: &str, bounds: Option<[f32; 4]>) {
+		match role {
+			"chat-messages-section" if bounds.is_some() => {
+				if self.viewport != bounds { self.icon = None; }
+				self.viewport = bounds;
+			}
+			"empty-message-header" => self.empty = true,
+			"friends-main" | "chat-item" | "chat-rows" => *self = Self::default(),
+			_ => {}
+		}
+	}
+
+	// The channel emblem is the largest circle at the leading edge.
+	// Smaller icons in subsequent partial draws must not move the panel.
+	fn icon(&mut self, [x, y, w, h]: [f32; 4], radius: f32) {
+		let Some([left, top, width, height]) = self.viewport else { return };
+		if self.empty && w > 0. && w == h && radius >= w / 2. - 1.
+			&& x >= left && x - left < w && x + w <= left + width
+			&& y >= top && y + h < top + height
+			&& self.icon.is_none_or(|(_, size)| w >= size)
+		{
+			self.icon = Some((y, w));
+		}
+	}
+
+	fn rect(&self, padding: u32) -> Option<[u32; 4]> {
+		let [x, y, w, h] = self.viewport?;
+		let top = (self.icon?.0 - padding as f32).max(y);
+		Some([x, top, x + w, y + h].map(|v| v.round() as u32))
+	}
+}
+
+#[test]
+fn welcome_covers_the_emblem_and_actions_without_tinting_history() {
+	let mut state = Welcome::default();
+	state.observe("chat-messages-section", Some([370., 82., 826., 713.]));
+	state.observe("empty-message-header", None);
+	state.icon([386., 553., 68., 68.], 34.);
+	state.icon([386., 671., 20., 20.], 10.);
+	assert_eq!(state.rect(20), Some([370, 533, 1196, 795]));
+	state.observe("chat-messages-section", Some([370., 82., 810., 600.]));
+	assert_eq!(state.rect(20), None);
+	state.icon([386., 90., 68., 68.], 34.);
+	assert_eq!(state.rect(20), Some([370, 82, 1180, 682]));
+	state.observe("chat-item", None);
+	assert_eq!(state.rect(20), None);
+}
+
+thread_local! { static WELCOME: RefCell<Welcome> = RefCell::new(Welcome::default()); }
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(crate) fn welcome_role(role: &str, bounds: Option<[f32; 4]>) {
+	WELCOME.with_borrow_mut(|state| state.observe(role, bounds));
+}
+
+pub(crate) fn welcome_icon(bounds: [f32; 4], radius: f32) {
+	WELCOME.with_borrow_mut(|state| state.icon(bounds, radius));
+}
+
 static FRIENDS_RECT: Mutex<Option<[u32; 4]>> = Mutex::new(None);
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
@@ -195,6 +262,7 @@ impl Panels {
 }
 
 struct Scaled {
+	welcome: Option<([u32; 4], Fill)>,
 	friends_body: Option<([u32; 4], Fill)>,
 	wallpaper: Option<PathBuf>,
 	card_style: Option<Fill>,
@@ -687,6 +755,11 @@ unsafe fn paint(context: *mut c_void, blended: bool) -> bool {
 
 unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: u32, damage: [u32; 4]) -> Option<usize> {
 	let card_style = Fill::from_theme("message-card");
+	let welcome = WELCOME.with_borrow(|state| {
+		state.icon?;
+		let fill = Fill::from_theme("welcome-section")?;
+		Some((state.rect(fill.top_padding())?, fill))
+	});
 	let friends_body = if FRIENDS.load(Ordering::Relaxed) {
 		let rect = *FRIENDS_RECT.lock().unwrap();
 		rect.zip(Fill::from_theme("friends-body"))
@@ -721,7 +794,7 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 		let friends = FRIENDS.load(Ordering::Relaxed);
 		let backdrops = state.backdrops.unwrap_or_default().for_view(friends);
 		let card_style = card_style.filter(|_| !friends && panels.2.is_some());
-		if let Some(hit) = state.scaled.iter_mut().find(|s| s.friends_body == friends_body && s.wallpaper == wallpaper && s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
+		if let Some(hit) = state.scaled.iter_mut().find(|s| s.welcome == welcome && s.friends_body == friends_body && s.wallpaper == wallpaper && s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
 			hit.refresh_cards(context, damage);
 			return Some(hit.texture);
 		}
@@ -750,7 +823,7 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 			}
 			pixels
 		};
-		let cards = card_style.or(backdrops.chat()).filter(|_| panels.2.is_some()).and_then(|fill| {
+		let cards = card_style.or(backdrops.chat()).filter(|_| welcome.is_none() && panels.2.is_some()).and_then(|fill| {
 			let [left, top, right, bottom] = panels.bounds(width, height)?[4];
 			let mut cards = Cards::new([left, top, width, height], fill, &pixels, width)?;
 			cards.set_viewport(right, bottom, backdrops, card_style.is_none());
@@ -758,6 +831,10 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 		});
 		if backdrops.active() && let Some(bounds) = panels.bounds(width, height) {
 			backdrops.paint(&mut pixels, width, bgra, bounds);
+		}
+		if let Some((rect, fill)) = welcome {
+			Backdrops::paint_body(&mut pixels, width, bgra, rect, fill);
+			log_line(&format!("background: welcome section {rect:?}"));
 		}
 		if let Some((rect, fill)) = friends_body {
 			Backdrops::paint_body(&mut pixels, width, bgra, rect, fill);
@@ -773,7 +850,7 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 			return None;
 		}
 		log_line(&format!("background: painting {w}x{h} (format {format}, shade {})", f32::from_bits(shade)));
-		let mut scaled = Scaled { friends_body, wallpaper, device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
+		let mut scaled = Scaled { welcome, friends_body, wallpaper, device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
 		scaled.refresh_cards(context, damage);
 		state.scaled.push(scaled);
 		Some(texture as usize)

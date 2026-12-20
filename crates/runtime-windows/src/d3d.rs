@@ -657,6 +657,9 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 			log_point(q, i);
 			let f = |k: usize| f32::from_bits(*q.add(k));
 			let (x, y, w, h) = (f(2), f(3), f(4), f(5));
+			if w == h && f(32) > 0. {
+				crate::background::welcome_icon([x, y, w, h], f(32));
+			}
 			if *q.add(10) == 0 && token_id([f(12), f(13), f(14), f(15)], w, h) == Some("mention") {
 				messages.push([x, y, x + w, y + h].map(|value| value.round() as u32));
 			}
