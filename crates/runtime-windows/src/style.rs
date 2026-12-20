@@ -461,6 +461,12 @@ fn discordplus_separates_panels_from_wallpaper() {
 	assert_eq!(compute(&engine, "members-panel", 0).unwrap().hsla[3], 0.);
 	assert_eq!(compute(&engine, "composer-backing", 0).unwrap().hsla[3], 0.);
 	let composer = element_style(&engine, ["composer-area"], 0, None);
+	let chat = element_style(&engine, ["chat-panel"], 0, None);
+	let document = element_style(&engine, ["chat-messages-document"], 0, None);
+	assert!(matches!(document.get(P::PaddingBottom), Some(Value::Length(bd_css::values::Length::Px(v))) if *v == 0.));
+	assert_eq!(composer.get(P::PaddingTop), chat.get(P::MarginBottom));
+	assert!(matches!(composer.get(P::PaddingTop), Some(Value::Length(bd_css::values::Length::Px(v))) if *v == 5.));
+	assert!(matches!(composer.get(P::PaddingBottom), Some(Value::Length(bd_css::values::Length::Px(v))) if *v == 10.));
 	assert!(matches!(composer.get(P::MarginRight), Some(Value::Length(bd_css::values::Length::Px(v))) if *v == 16.));
 	assert_eq!(composer.get(P::PaddingLeft), row.get(P::PaddingLeft));
 	assert_eq!(composer.get(P::PaddingRight), row.get(P::PaddingRight));

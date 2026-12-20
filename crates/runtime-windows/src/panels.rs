@@ -758,6 +758,30 @@ fn shifted_dm_avatar_masks_stop_at_the_panel_edge() {
 }
 
 #[test]
+fn scrolling_message_and_text_share_the_composer_boundary() {
+	let mut theme = Backdrops::default();
+	theme.0[4] = Some(Fill { color: [0; 3], alpha: 0., corners: [0.; 4], margins: [0, 5, 5, 5], padding: [0; 4] });
+	let mut bounds = [[0; 4]; 6];
+	bounds[4] = [370, 82, 989, 684];
+	let clips = theme.list_clips(bounds);
+	for y in (650..684).chain((650..684).rev()) {
+		let top = y as f32;
+		let expected = (679. - top).clamp(0., 20.);
+		let mut quad = [0; 40];
+		quad[2..10].copy_from_slice(&[375., top - 48., 593., 70., 380., top, 583., 20.].map(f32::to_bits));
+		clips.apply(&mut quad);
+		assert_eq!(f32::from_bits(quad[9]), expected);
+		for stride in [28, 30] {
+			let mut batch = vec![0; stride * 2];
+			batch[10..18].copy_from_slice(&[460., top, 8., 20., 438., top, 510., 700. - top].map(f32::to_bits));
+			batch[stride + 14..stride + 18].copy_from_slice(&[370., 82., 603., 618.].map(f32::to_bits));
+			clips.apply_batch(&mut batch, stride);
+			assert_eq!(f32::from_bits(batch[17]).min(20.), expected);
+		}
+	}
+}
+
+#[test]
 fn split_message_fill_stops_above_input() {
 	let mut theme = Backdrops::default();
 	theme.0[4] = Some(Fill { color: [0; 3], alpha: 0., corners: [0.; 4], margins: [0, 5, 10, 5], padding: [0; 4] });

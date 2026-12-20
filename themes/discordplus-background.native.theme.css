@@ -11,6 +11,7 @@
 		--half-gap: 5px;
 		--panel-padding: 4px;
 		--chat-scrollbar-gutter: 16px;
+		--composer-gap: 5px;
 	}
 
 	#window-controls { margin-right: var(--app-padding); }
@@ -80,10 +81,10 @@
 	/* Keep the wallpaper clear between native rows and above short histories. */
 	#chat-panel {
 		background-color: transparent;
-		margin: 0 var(--half-gap) var(--app-padding);
+		margin: 0 var(--half-gap) var(--composer-gap);
 	}
-	/* Compensate for the measured overlap with the composer backing. */
-	#chat-messages-document { padding-bottom: 16px; }
+	/* Phoenix already reserves space below the final row. */
+	#chat-messages-document { padding-bottom: 0px; }
 	#chat-item {
 		width: auto;
 		padding: 0 var(--half-gap);
@@ -103,7 +104,7 @@
 	#composer-area {
 		/* Match the space reserved by the scrollable message document. */
 		margin-right: var(--chat-scrollbar-gutter);
-		padding: var(--app-padding) var(--half-gap);
+		padding: var(--composer-gap) var(--half-gap) var(--app-padding);
 	}
 	#composer-backing, #composer-area #composer-field {
 		background-color: transparent;
