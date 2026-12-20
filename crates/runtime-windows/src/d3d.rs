@@ -672,6 +672,10 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 					&& friends_body(column, [x, y, w, h], parent.margins, parent.padding)
 					&& let Some(body) = crate::style::node_style("friends-body", 0)
 				{
+					if crate::background::bake_friends([x, y, w, h]) {
+						*q.add(15) = 0;
+						continue;
+					}
 					restyle_surface(q, "friends-body", [x, y, w, h]);
 					for (k, radius) in body.corners.iter().enumerate() {
 						*q.add(32 + k) = radius.to_bits();

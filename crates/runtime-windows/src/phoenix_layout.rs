@@ -486,6 +486,11 @@ unsafe fn refine(out: *mut u8, element: *const u8, window: usize, hitbox: usize)
 		}
 		if let Some(name) = entry.key().last().and_then(|s| s.name.as_deref()) {
 			crate::background::observe_view(name);
+			if name == "user-panels-host" && hitbox != 0
+				&& let Some(bounds) = inspector::rect(hitbox, std::mem::offset_of!(gpui::Hitbox, bounds))
+			{
+				crate::background::account_bounds(bounds);
+			}
 			if name != "us-Developer"
 				|| entry
 					.key()

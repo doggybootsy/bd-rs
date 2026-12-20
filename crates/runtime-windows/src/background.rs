@@ -18,6 +18,21 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static PENDING: AtomicBool = AtomicBool::new(false);
 static SHADE: AtomicU32 = AtomicU32::new(0);
+static ACCOUNT_TOP: AtomicU32 = AtomicU32::new(0);
+static FRIENDS_RECT: Mutex<Option<[u32; 4]>> = Mutex::new(None);
+
+#[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
+pub(crate) fn account_bounds([_, y, _, _]: [f32; 4]) {
+	ACCOUNT_TOP.store(y.round() as u32, Ordering::Relaxed);
+}
+
+pub(crate) fn bake_friends([x, y, w, h]: [f32; 4]) -> bool {
+	if !SEPARATED.load(Ordering::Relaxed) { return false; }
+	let rect = [x, y, x + w, y + h].map(|v| v.round() as u32);
+	*FRIENDS_RECT.lock().unwrap() = Some(rect);
+	true
+}
+
 static FRIENDS: AtomicBool = AtomicBool::new(false);
 
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
@@ -28,6 +43,7 @@ pub(crate) fn observe_view(name: &str) {
 		_ => return,
 	};
 	if FRIENDS.swap(friends, Ordering::Relaxed) != friends {
+		*FRIENDS_RECT.lock().unwrap() = None;
 		log_line(&format!("background: native Friends surfaces={friends}"));
 	}
 }
@@ -132,8 +148,17 @@ impl Panels {
 		true
 	}
 
-	pub fn publish(self) {
+	pub fn publish(mut self) {
+		self.include_account(ACCOUNT_TOP.load(Ordering::Relaxed));
 		UPLOAD_PANELS.set(self);
+	}
+
+	fn include_account(&mut self, top: u32) {
+		// The panel can already have a translucent native fill, so the opaque
+		// quad pass alone cannot reliably identify the account boundary.
+		if self.1.is_none() && top > 0 && self.0[0].is_some_and(|([_, y, _, bottom], _)| y < top && top < bottom) {
+			self.1 = Some(top);
+		}
 	}
 
 	fn resolve(self, candidate: Self, damage: [u32; 4], size: [u32; 2]) -> Self {
@@ -170,6 +195,7 @@ impl Panels {
 }
 
 struct Scaled {
+	friends_body: Option<([u32; 4], Fill)>,
 	wallpaper: Option<PathBuf>,
 	card_style: Option<Fill>,
 	cards: Option<Cards>,
@@ -351,6 +377,25 @@ fn shade_table(alpha: f32) -> [u8; 256] {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[test]
+	fn translucent_account_keeps_the_navigation_boundary_on_redraw() {
+		let mut frame = Panels::default();
+		frame.0[0] = Some(([73, 33, 370, 873], 0.0));
+		frame.0[1] = Some(([370, 32, 1461, 873], 0.0));
+		frame.include_account(807);
+		for width in [1461, 1463, 1460, 1461] {
+			let mut next = frame;
+			next.1 = None;
+			next.include_account(807);
+			frame = frame.resolve(next, [0, 0, width, 873], [width, 873]);
+			let bounds = frame.bounds(width, 873).unwrap();
+			assert_eq!([bounds[1][3], bounds[2][3]], [807, 807]);
+		}
+		frame.1 = Some(700);
+		frame.include_account(807);
+		assert_eq!(frame.1, Some(700));
+	}
+
 	#[test]
 	fn hover_cannot_relayout_other_panels() {
 		let size = [1386, 873];
@@ -642,6 +687,10 @@ unsafe fn paint(context: *mut c_void, blended: bool) -> bool {
 
 unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: u32, damage: [u32; 4]) -> Option<usize> {
 	let card_style = Fill::from_theme("message-card");
+	let friends_body = if FRIENDS.load(Ordering::Relaxed) {
+		let rect = *FRIENDS_RECT.lock().unwrap();
+		rect.zip(Fill::from_theme("friends-body"))
+	} else { None };
 	unsafe {
 		let get_device: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(slot(context, 3));
 		let mut device = std::ptr::null_mut();
@@ -672,7 +721,7 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 		let friends = FRIENDS.load(Ordering::Relaxed);
 		let backdrops = state.backdrops.unwrap_or_default().for_view(friends);
 		let card_style = card_style.filter(|_| !friends && panels.2.is_some());
-		if let Some(hit) = state.scaled.iter_mut().find(|s| s.wallpaper == wallpaper && s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
+		if let Some(hit) = state.scaled.iter_mut().find(|s| s.friends_body == friends_body && s.wallpaper == wallpaper && s.device == device as usize && s.width == width && s.height == height && s.format == format && s.shade == shade && s.tint == tint && s.panels == panels && s.backdrops == backdrops && s.card_style == card_style) {
 			hit.refresh_cards(context, damage);
 			return Some(hit.texture);
 		}
@@ -710,6 +759,10 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 		if backdrops.active() && let Some(bounds) = panels.bounds(width, height) {
 			backdrops.paint(&mut pixels, width, bgra, bounds);
 		}
+		if let Some((rect, fill)) = friends_body {
+			Backdrops::paint_body(&mut pixels, width, bgra, rect, fill);
+			log_line(&format!("background: Friends body {rect:?}, account top {:?}", panels.1));
+		}
 		let spec = Texture2dDesc { width, height, mips: 1, array: 1, format, sample_count: 1, usage: 0, ..Default::default() };
 		let init = SubresourceData { data: pixels.as_ptr().cast(), pitch: w * 4, slice: 0 };
 		let create: unsafe extern "system" fn(*mut c_void, *const Texture2dDesc, *const SubresourceData, *mut *mut c_void) -> i32 = std::mem::transmute(slot(device, 5));
@@ -720,7 +773,7 @@ unsafe fn scaled_texture(context: *mut c_void, width: u32, height: u32, format: 
 			return None;
 		}
 		log_line(&format!("background: painting {w}x{h} (format {format}, shade {})", f32::from_bits(shade)));
-		let mut scaled = Scaled { wallpaper, device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
+		let mut scaled = Scaled { friends_body, wallpaper, device: device as usize, shade, tint, panels, backdrops, card_style, cards, width, height, format, texture: texture as usize };
 		scaled.refresh_cards(context, damage);
 		state.scaled.push(scaled);
 		Some(texture as usize)

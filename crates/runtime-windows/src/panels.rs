@@ -365,6 +365,14 @@ impl Backdrops {
 		}
 	}
 
+	pub fn paint_body(pixels: &mut [u8], width: u32, bgra: bool, rect: Rect, fill: Fill) {
+		let mut layers = Self::default();
+		layers.0[0] = Some(fill);
+		let mut bounds = [[0; 4]; 6];
+		bounds[0] = rect;
+		layers.paint(pixels, width, bgra, bounds);
+	}
+
 	pub fn paint(&self, pixels: &mut [u8], width: u32, bgra: bool, bounds: [Rect; 6]) {
 		for (fill, rect) in self.0.iter().zip(bounds) {
 			let Some(fill) = fill else { continue };
@@ -687,4 +695,15 @@ fn dm_scroll_replay_clips_extended_glyphs_in_both_directions() {
 		assert_eq!(glyph[..17], original[..17]);
 		assert_eq!(glyph[18..], original[18..]);
 	}
+}
+
+#[test]
+fn friends_body_rounds_both_lower_corners_only() {
+	let fill = Fill { color: [0; 3], alpha: 0.8, corners: [0., 0., 10., 10.], margins: [0; 4], padding: [0; 4] };
+	let mut pixels = vec![200; 60 * 40 * 4];
+	Backdrops::paint_body(&mut pixels, 60, false, [5, 5, 55, 35], fill);
+	let at = |x: usize, y: usize| pixels[(y * 60 + x) * 4];
+	assert_eq!([at(5, 5), at(54, 5), at(30, 34)], [40; 3]);
+	assert_eq!([at(5, 34), at(54, 34), at(30, 35)], [200; 3]);
+	for x in 0..10 { assert_eq!(at(5 + x, 34), at(54 - x, 34)); }
 }
