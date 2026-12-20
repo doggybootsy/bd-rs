@@ -556,6 +556,19 @@ fn popup_fills_are_not_wallpaper_panels() {
 	assert_ne!(fill_token([0.0, 0.0, 0.0, 0.6], 1386.0, 854.0), Some("profile-backdrop"));
 }
 
+fn inset_surface([x, y, w, h]: [f32; 4], margins: [u32; 4]) -> [f32; 4] {
+	let [top, right, bottom, left] = margins.map(|n| n as f32);
+	[x + left, y + top, (w - left - right).max(0.), (h - top - bottom).max(0.)]
+}
+
+#[test]
+fn members_surface_preserves_gutters_across_widths() {
+	for width in [265., 360.] {
+		let [x, y, w, h] = inset_surface([1461. - width, 82., width, 791.], [0, 5, 10, 5]);
+		assert_eq!((x + w, y + h), (1456., 863.));
+	}
+}
+
 unsafe fn restyle_surface(q: *mut u32, id: &'static str, bounds: [f32; 4]) {
 	unsafe {
 		let Some(style) = crate::style::surface_style(id, 0) else { return };
@@ -688,6 +701,28 @@ unsafe fn recolor_rows(quads: *mut u32, count: usize) {
 				if let Some(id) = surface_id(x, y, w, h, f(32), token) {
 					if id == "composer-edge" && composer.is_none() {
 						composer = Some([x, w].map(|value| value.round() as u32));
+					}
+					// The native member surface is drawn over its parent. Keep
+					// the original bounds for content clipping and inset only the fill.
+					if id == "members-list"
+						&& let Some(style) = crate::style::node_style(id, 0)
+						&& style.margins != [0; 4]
+					{
+						panels.record(id, [x, y, w, h], 0., 0.);
+						if crate::background::is_friends() {
+							// Active Now shares the already tinted Friends body.
+							*q.add(15) = 0;
+							continue;
+						}
+						restyle_surface(q, id, [x, y, w, h]);
+						let rect = inset_surface([x, y, w, h], style.margins);
+						for k in 0..4 {
+							*q.add(2 + k) = rect[k].to_bits();
+							*q.add(32 + k) = style.corners[k].to_bits();
+						}
+						dedupe_translucent(q, id, &mut painted);
+						log_tall(q, "after");
+						continue;
 					}
 					restyle_surface(q, id, [x, y, w, h]);
 					if panels.record(id, [x, y, w, h], f(14), f(15)) {

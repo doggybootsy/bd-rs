@@ -102,6 +102,10 @@ pub(crate) fn bake_friends([x, y, w, h]: [f32; 4]) -> bool {
 
 static FRIENDS: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn is_friends() -> bool {
+	FRIENDS.load(Ordering::Relaxed)
+}
+
 #[cfg(all(target_arch = "x86_64", feature = "phoenix-layout"))]
 pub(crate) fn observe_view(name: &str) {
 	let friends = match name {

@@ -114,10 +114,15 @@ impl ListClips {
 				&& top >= upper - 1.0 && top < lower && (index == 0 || !compact || bounds == 10);
 			// The composer backing begins at the top of its padding. The field
 			// itself begins at the bottom of the themed message gutter.
+			// A gradient can also end at the field after the composer is inset.
+			let inset_fade = index == 3 && (image_left - inner[0] as f32).abs() <= 1.0
+				&& image_left + image_width <= end + 1.0
+				&& (image_top + image_height - lower).abs() <= 1.0;
 			let at_footer = (image_top - lower).abs() <= 1.0
 				|| (index == 3 && (image_top - inner[3] as f32).abs() <= 1.0);
-			if words.len() == 40 && words[10] == 1 && at_footer
-				&& (image_left - start).abs() <= 1.0 && image_width > (end - start) * 0.5 && image_height < image_width
+			if words.len() == 40 && words[10] == 1
+				&& (inset_fade || (at_footer && (image_left - start).abs() <= 1.0))
+				&& image_width > (end - start) * 0.5 && image_height < image_width
 				&& (index == 0 || index == 3) {
 				words[5] = 0;
 				return;
@@ -747,6 +752,11 @@ fn padded_composer_fade_stops_at_the_message_gutter() {
 	let mut bounds = [[0; 4]; 6];
 	bounds[4] = [370, 82, 1196, 805];
 	let clips = theme.list_clips(bounds);
+	let mut fade = [0; 40];
+	fade[2..10].copy_from_slice(&[375., 789., 805., 16., 370., 82., 826., 791.].map(f32::to_bits));
+	fade[10] = 1;
+	clips.apply(&mut fade);
+	assert_eq!(fade[5], 0);
 	for (top, width, expected) in [(795., 826., 0.), (805., 826., 0.), (795., 96., 78.), (825., 826., 78.)] {
 		let mut quad = [0; 40];
 		quad[2..10].copy_from_slice(&[370., top, width, 78., 370., top, width, 78.].map(f32::to_bits));

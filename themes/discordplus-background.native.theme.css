@@ -43,7 +43,6 @@
 
 	#root,
 	#sidebar-nav,
-	#members-list,
 	#chat-messages-section {
 		background-color: rgba(0, 0, 0, 0);
 	}
@@ -52,7 +51,7 @@
 	#server-rail,
 	#sidebar-panel,
 	#channel-header,
-	#members-panel {
+	#members-list {
 		background-color: var(--panel-fill);
 		border-radius: var(--panel-radius);
 	}
@@ -64,7 +63,13 @@
 		margin: var(--half-gap) var(--half-gap) 0 var(--half-gap);
 		border-bottom-right-radius: 0;
 	}
+	/* Preserve the renderer clip while the native element owns the tint. */
 	#members-panel {
+		background-color: transparent;
+		margin: 0 var(--half-gap) var(--app-padding) var(--half-gap);
+		padding: 0 var(--panel-padding) var(--panel-padding);
+	}
+	#members-list {
 		margin: 0 var(--half-gap) var(--app-padding) var(--half-gap);
 		padding: 0 var(--panel-padding) var(--panel-padding);
 		border-top-left-radius: 0;
@@ -80,9 +85,11 @@
 	#chat-messages-document { padding-bottom: 16px; }
 	#chat-item {
 		width: auto;
+		padding: 0 var(--half-gap);
+	}
+	#chat-item #msg {
 		background-color: var(--panel-fill);
 		border-radius: var(--panel-radius);
-		margin: 0 var(--half-gap) var(--half-gap);
 	}
 	#welcome-section {
 		padding-top: 20px;

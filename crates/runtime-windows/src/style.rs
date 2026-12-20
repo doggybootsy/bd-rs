@@ -410,7 +410,7 @@ fn midnight_uses_solid_panels_without_message_cards() {
 	engine.add_sheet(Origin::Theme, "Midnight", include_str!("../../../themes/midnight.native.theme.css"));
 	let root = compute(&engine, "root", 0).unwrap();
 	assert_eq!((root.rgb, root.hsla[3]), ([28, 32, 38], 1.0));
-	for id in ["sidebar-nav", "members-list", "chat-messages-section"] {
+	for id in ["sidebar-nav", "chat-messages-section"] {
 		let surface = compute(&engine, id, 0).unwrap();
 		assert_eq!((surface.rgb, surface.hsla[3]), ([22, 24, 29], 1.0));
 	}
@@ -446,14 +446,19 @@ fn discordplus_separates_panels_from_wallpaper() {
 	assert_eq!(sidebar.hsla[3], 0.8);
 	assert_eq!(compute(&engine, "chat-panel", 0).unwrap().hsla[3], 0.);
 	assert!(compute(&engine, "message-card", 0).is_none());
-	let item = compute(&engine, "chat-item", 0).unwrap();
-	assert_eq!(item.hsla, sidebar.hsla);
+	let row = element_style(&engine, ["chat-item"], 0, None);
+	assert!(row.get(P::BackgroundColor).is_none());
+	assert!(matches!(row.get(P::PaddingLeft), Some(Value::Length(bd_css::values::Length::Px(v))) if *v == 5.));
+	let message = element_style(&engine, ["chat-item", "msg"], 0, None);
+	assert!(message.get(P::MarginTop).is_none());
+	assert!(message.get(P::PaddingTop).is_none());
+	let Some(Value::Color(Color::Rgba(fill))) = message.get(P::BackgroundColor) else { panic!("missing message tint") };
+	assert_eq!(hsla(*fill), sidebar.hsla);
 	let welcome = compute(&engine, "welcome-section", 0).unwrap();
 	assert_eq!(welcome.hsla, sidebar.hsla);
 	assert_eq!(welcome.corners, [0., 0., 10., 10.]);
 	assert!(compute(&engine, "empty-message-header", 0).is_none());
-	assert_eq!(item.corners, sidebar.corners);
-	assert_eq!(item.margins, [0, 5, 5, 5]);
+	assert_eq!(compute(&engine, "members-panel", 0).unwrap().hsla[3], 0.);
 	assert_eq!(compute(&engine, "composer-backing", 0).unwrap().hsla[3], 0.);
 	for id in ["friends-body", "user-panels", "server-rail"] {
 		assert_eq!(compute(&engine, id, 0).unwrap().hsla, sidebar.hsla);
@@ -461,13 +466,14 @@ fn discordplus_separates_panels_from_wallpaper() {
 	assert_eq!(sidebar.radius, Some(10.0));
 	assert_eq!(sidebar.margins, [5, 5, 10, 5]);
 	assert_eq!(sidebar.padding, [0, 4, 0, 4]);
-	let members = compute(&engine, "members-panel", 0).unwrap();
+	let members = compute(&engine, "members-list", 0).unwrap();
+	assert_eq!(members.hsla, sidebar.hsla);
 	assert_eq!((members.margins[0], members.padding[0]), (0, 0));
 	assert_eq!(members.corners, [0.0, 0.0, 10.0, 10.0]);
 	assert_eq!(compute(&engine, "titlebar", 0).unwrap().padding, [4, 10, 4, 10]);
 	assert_eq!(compute(&engine, "mention", 0).unwrap().margins, [24, 16, 0, 72]);
 	assert_eq!(compute(&engine, "composer-field", 0).unwrap().hsla[3], 1.0);
-	for id in ["sidebar-nav", "members-list", "chat-messages-section"] {
+	for id in ["sidebar-nav", "chat-messages-section"] {
 		assert_eq!(compute(&engine, id, 0).unwrap().hsla[3], 0.0);
 	}
 }
